@@ -8,136 +8,147 @@ const { Formidable } = require('formidable');
 const fs = require('fs').promises;
 const path = require('path');
 const { uploadDocument, deleteDocument } = require('../utils/cloudinary');
+const { createNotification } = require('../utils/notify');
 
-// POST API: Schedule Mock Interview for Batch Students
+async function parseBodyOrForm(req) {
+  const contentType = req.headers['content-type'] || '';
+  if (contentType.includes('multipart/form-data')) {
+    const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
+    return await form.parse(req);
+  }
+  return [req.body || {}, {}];
+}
+
+function pickField(val) {
+  return Array.isArray(val) ? val[0] : val;
+}
+
+function addMinutesToHHMM(hhmm, mins) {
+  const [h, m] = String(hhmm || '10:00').split(':').map(Number);
+  const total = (Number.isFinite(h) ? h : 10) * 60 + (Number.isFinite(m) ? m : 0) + mins;
+  const hh = String(Math.floor(total / 60) % 24).padStart(2, '0');
+  const mm = String(total % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+async function isEnquiryInBatch(batchId, enquiryId) {
+  const [bs, enq] = await Promise.all([
+    BatchStudent.findOne({ where: { batchId, enquiryId } }),
+    Enquiry.findByPk(enquiryId, { attributes: ['id', 'batchId'] }),
+  ]);
+  return Boolean(bs) || (enq && Number(enq.batchId) === Number(batchId));
+}
+
+// POST API: Schedule Mock Interview for Batch Students (supports JSON and FormData)
 exports.scheduleMockInterview = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
-
   try {
-    const [fields, files] = await form.parse(req);
+    const [fields, files] = await parseBodyOrForm(req);
 
-    // Extract fields from FormData
-    const batchId = fields.batchId ? fields.batchId[0] : null;
-    const studentName = fields.studentName ? fields.studentName[0] : null;
-    const studentEmail = fields.studentEmail ? fields.studentEmail[0] : null;
-    const interviewDate = fields.interviewDate ? fields.interviewDate[0] : null;
-    const interviewTime = fields.interviewTime ? fields.interviewTime[0] : null;
-    const mode = fields.mode ? fields.mode[0] : null;
-    const interviewLink = fields.interviewLink ? fields.interviewLink[0] : null;
+    const batchId = pickField(fields.batchId);
+    const enquiryIdParam = pickField(fields.enquiryId);
+    const studentName = pickField(fields.studentName);
+    const studentEmail = pickField(fields.studentEmail);
+    const interviewDate = pickField(fields.interviewDate);
+    const interviewTime = pickField(fields.interviewTime);
+    const mode = pickField(fields.mode) || 'online';
+    const interviewLink = pickField(fields.interviewLink);
+    const topic = pickField(fields.topic) || null;
+    const description = pickField(fields.description) || null;
 
-    // Get instructorId from authentication token
-    const instructorId = req.user.userId;
+    const instructorId = req.user.userId || req.user.id;
 
-    // Validate required fields
-    if (!batchId || !studentEmail || !interviewDate || !interviewTime || !mode) {
+    if (!batchId || (!studentEmail && !enquiryIdParam) || !interviewDate || !interviewTime) {
       return res.status(400).json({
         success: false,
-        message: 'batchId, studentEmail, interviewDate, interviewTime, and mode are required',
+        message: 'batchId, student (email or enquiryId), interviewDate, and interviewTime are required',
       });
     }
 
-    // Validate mode
-    if (!['online', 'offline'].includes(mode.toLowerCase())) {
+    if (!['online', 'offline'].includes(String(mode).toLowerCase())) {
       return res.status(400).json({
         success: false,
-        message: 'mode must be either \"online\" or \"offline\"',
+        message: 'mode must be either "online" or "offline"',
       });
     }
 
-    // Normalize mode to lowercase
-    const normalizedMode = mode.toLowerCase();
+    const normalizedMode = String(mode).toLowerCase();
 
-    // Check if batch exists
     const batch = await Batch.findByPk(batchId);
     if (!batch) {
-      return res.status(404).json({
-        success: false,
-        message: 'Batch not found',
-      });
+      return res.status(404).json({ success: false, message: 'Batch not found' });
     }
 
-    // Find the enquiry by email
-    const enquiry = await Enquiry.findOne({
-      where: { email: studentEmail }
-    });
+    const enquiry = enquiryIdParam
+      ? await Enquiry.findByPk(enquiryIdParam)
+      : await Enquiry.findOne({ where: { email: studentEmail } });
 
     if (!enquiry) {
-      return res.status(404).json({
-        success: false,
-        message: 'Student not found with the provided email',
-      });
+      return res.status(404).json({ success: false, message: 'Student not found' });
     }
 
-    // Check if student belongs to the batch
-    const batchStudent = await BatchStudent.findOne({
-      where: { batchId, enquiryId: enquiry.id }
-    });
-
-    if (!batchStudent) {
-      return res.status(404).json({
-        success: false,
-        message: 'Student not enrolled in this batch',
-      });
+    const enrolled = await isEnquiryInBatch(batch.id, enquiry.id);
+    if (!enrolled) {
+      return res.status(404).json({ success: false, message: 'Student not enrolled in this batch' });
     }
 
-    // Check if instructor exists
     const instructor = await User.findByPk(instructorId);
     if (!instructor) {
-      return res.status(404).json({
-        success: false,
-        message: 'Instructor not found',
-      });
+      return res.status(404).json({ success: false, message: 'Instructor not found' });
     }
 
-    let finalInterviewLink = interviewLink;
+    let finalInterviewLink = interviewLink ? String(interviewLink).trim() : null;
     if (normalizedMode === 'online' && !finalInterviewLink) {
-      // Automatically generate a Google Meet link
       const chars = 'abcdefghijklmnopqrstuvwxyz';
-      const randomString = (length) => Array.from({length}, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-      
+      const randomString = (length) => Array.from({ length }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
       const sName = encodeURIComponent(studentName || enquiry.name || 'Student');
       const iName = encodeURIComponent(instructor.name || 'Instructor');
-      // Format it with instructor and student initials or just random, appending student and instructor info
       finalInterviewLink = `https://meet.google.com/${randomString(3)}-${randomString(4)}-${randomString(3)}?student=${sName}&instructor=${iName}`;
     }
 
-    // Handle document upload if provided
     let documentUrl = null;
-    const uploadedFile = files.document ? files.document[0] : null;
+    const uploadedFile = files.document ? (Array.isArray(files.document) ? files.document[0] : files.document) : null;
 
     if (uploadedFile) {
       const fileBuffer = await fs.readFile(uploadedFile.filepath);
       const ext = path.extname(uploadedFile.originalFilename || uploadedFile.newFilename || '');
       const uniqueName = `mock-interview-${batchId}-${enquiry.id}-${Date.now()}${ext}`;
-
       try {
         const uploadResult = await uploadDocument(fileBuffer, uniqueName);
         documentUrl = uploadResult.secure_url;
       } catch (uploadError) {
-        console.error('Cloudinary upload error:', uploadError);
-        return res.status(400).json({
-          success: false,
-          message: 'Failed to upload document',
-          error: uploadError.message,
-        });
+        return res.status(400).json({ success: false, message: 'Failed to upload document', error: uploadError.message });
       } finally {
-        await fs.unlink(uploadedFile.filepath).catch(() => { });
+        await fs.unlink(uploadedFile.filepath).catch(() => {});
       }
     }
 
-    // Create mock interview
     const mockInterview = await MockInterview.create({
-      batchId,
+      batchId: batch.id,
       enquiryId: enquiry.id,
       instructorId,
       studentName: studentName || enquiry.name,
       studentEmail: enquiry.email,
+      topic,
+      description,
       interviewDate,
       interviewTime,
       mode: normalizedMode,
       interviewLink: normalizedMode === 'online' ? finalInterviewLink : null,
       documentUpload: documentUrl,
       status: 'scheduled',
+    });
+
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: enquiry.id,
+      actorType: 'user',
+      actorId: instructorId,
+      actorName: instructor.name,
+      batchId: batch.id,
+      type: 'mock_scheduled',
+      title: `Mock interview scheduled${topic ? `: ${topic}` : ''}`,
+      message: `${instructor.name} scheduled your mock interview on ${interviewDate} at ${interviewTime} (${normalizedMode}).`,
+      metadata: { batchId: batch.id, mockId: mockInterview.id, tab: 'mock' },
     });
 
     res.status(201).json({
@@ -147,10 +158,82 @@ exports.scheduleMockInterview = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in scheduleMockInterview:', error);
-    res.status(500).json({
-      success: false,
-      message: error.message,
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// POST API: Bulk schedule mock interviews for selected students (30 min + 5 min break per student)
+exports.scheduleBulkMockInterviews = async (req, res) => {
+  try {
+    const { batchId, enquiryIds, interviewDate, startTime = '10:00', mode = 'online', interviewLink, topic = 'Mock Interview', description } = req.body || {};
+    const instructorId = req.user.userId || req.user.id;
+
+    if (!batchId || !Array.isArray(enquiryIds) || enquiryIds.length === 0 || !interviewDate) {
+      return res.status(400).json({ success: false, message: 'batchId, enquiryIds array, and interviewDate are required' });
+    }
+
+    const batch = await Batch.findByPk(batchId);
+    if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
+
+    const instructor = await User.findByPk(instructorId);
+    const normalizedMode = String(mode).toLowerCase() === 'offline' ? 'offline' : 'online';
+
+    const createdSlots = [];
+    let currentSlot = startTime;
+
+    for (const eid of enquiryIds) {
+      const student = await Enquiry.findByPk(eid);
+      if (!student) continue;
+
+      const slotTime = currentSlot;
+      currentSlot = addMinutesToHHMM(currentSlot, 35);
+
+      let link = interviewLink ? String(interviewLink).trim() : null;
+      if (normalizedMode === 'online' && !link) {
+        const chars = 'abcdefghijklmnopqrstuvwxyz';
+        const rand = (len) => Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+        link = `https://meet.google.com/${rand(3)}-${rand(4)}-${rand(3)}`;
+      }
+
+      const mock = await MockInterview.create({
+        batchId: batch.id,
+        enquiryId: student.id,
+        instructorId,
+        studentName: student.name,
+        studentEmail: student.email,
+        topic,
+        description: description || `Trainer-scheduled mock interview (${topic})`,
+        interviewDate,
+        interviewTime: slotTime,
+        mode: normalizedMode,
+        interviewLink: normalizedMode === 'online' ? link : null,
+        status: 'scheduled',
+      });
+
+      await createNotification({
+        recipientType: 'enquiry',
+        recipientId: student.id,
+        actorType: 'user',
+        actorId: instructorId,
+        actorName: instructor?.name || 'Trainer',
+        batchId: batch.id,
+        type: 'mock_scheduled',
+        title: `Mock interview scheduled: ${topic}`,
+        message: `${instructor?.name || 'Your trainer'} scheduled your mock interview for ${interviewDate} at ${slotTime} (${normalizedMode}).`,
+        metadata: { batchId: batch.id, mockId: mock.id, tab: 'mock' },
+      });
+
+      createdSlots.push(mock);
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: `${createdSlots.length} mock interview(s) scheduled & learners notified`,
+      data: createdSlots,
     });
+  } catch (error) {
+    console.error('Error in scheduleBulkMockInterviews:', error);
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -360,79 +443,60 @@ exports.updateInterviewStatus = async (req, res) => {
 exports.addInterviewFeedback = async (req, res) => {
   try {
     const { interviewId } = req.params;
-    const { feedbackText, score } = req.body;
+    const { feedbackText, feedback, score, techScore, commScore, probScore } = req.body || {};
+    const finalFeedback = feedbackText !== undefined ? feedbackText : feedback;
 
-    // Validate interviewId
     if (!interviewId) {
-      return res.status(400).json({
-        success: false,
-        message: 'interviewId is required',
-      });
+      return res.status(400).json({ success: false, message: 'interviewId is required' });
     }
 
-    // Validate feedbackText
-    if (!feedbackText || typeof feedbackText !== 'string' || feedbackText.trim() === '') {
-      return res.status(400).json({
-        success: false,
-        message: 'feedbackText is required and must be a non-empty string',
-      });
-    }
-
-    // Validate score
-    if (score === undefined || score === null) {
-      return res.status(400).json({
-        success: false,
-        message: 'score is required',
-      });
-    }
-
-    const scoreNum = Number(score);
-    if (isNaN(scoreNum)) {
-      return res.status(400).json({
-        success: false,
-        message: 'score must be a valid number',
-      });
-    }
-
-    if (scoreNum < 0 || scoreNum > 10) {
-      return res.status(400).json({
-        success: false,
-        message: 'score must be between 0 and 10',
-      });
-    }
-
-    // Find the interview
     const interview = await MockInterview.findByPk(interviewId);
     if (!interview) {
-      return res.status(404).json({
-        success: false,
-        message: 'Interview not found',
-      });
+      return res.status(404).json({ success: false, message: 'Interview not found' });
     }
 
-    // Update the feedback and score
-    interview.feedback = feedbackText.trim();
-    interview.score = scoreNum;
+    let scoreNum = score !== undefined && score !== null && score !== '' ? Number(score) : null;
+    if (scoreNum === null && (techScore || commScore || probScore)) {
+      const vals = [techScore, commScore, probScore].map(Number).filter((n) => !Number.isNaN(n));
+      if (vals.length) {
+        scoreNum = Number(((vals.reduce((a, b) => a + b, 0) / vals.length) * 2).toFixed(1));
+      }
+    }
+
+    if (scoreNum !== null && (Number.isNaN(scoreNum) || scoreNum < 0 || scoreNum > 10)) {
+      return res.status(400).json({ success: false, message: 'score must be between 0 and 10' });
+    }
+
+    if (finalFeedback && String(finalFeedback).trim()) {
+      interview.feedback = String(finalFeedback).trim();
+    }
+    if (scoreNum !== null) interview.score = scoreNum;
+    if (techScore !== undefined) interview.techScore = Number(techScore);
+    if (commScore !== undefined) interview.commScore = Number(commScore);
+    if (probScore !== undefined) interview.probScore = Number(probScore);
+    if (interview.status === 'scheduled' || interview.status === 'requested') {
+      interview.status = 'attended';
+    }
     await interview.save();
 
-    // Fetch the updated interview with associations
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: interview.enquiryId,
+      actorType: 'user',
+      actorId: req.user?.userId || req.user?.id || interview.instructorId,
+      actorName: req.user?.name || 'Trainer',
+      batchId: interview.batchId,
+      type: 'mock_rated',
+      title: `Mock interview feedback posted${interview.score !== null ? ` (${interview.score}/10)` : ''}`,
+      message: `${req.user?.name || 'Your trainer'} recorded feedback for your mock interview${interview.topic ? ` on "${interview.topic}"` : ''}.`,
+      metadata: { batchId: interview.batchId, mockId: interview.id, tab: 'mock' },
+    });
+
     const updatedInterview = await MockInterview.findByPk(interviewId, {
       include: [
-        {
-          model: Enquiry,
-          as: 'enquiry',
-          attributes: ['id', 'name', 'email', 'phone', 'candidateStatus'],
-        },
-        {
-          model: User,
-          as: 'instructor',
-          attributes: ['id', 'name', 'email'],
-        },
-        {
-          model: Batch,
-          as: 'batch',
-          attributes: ['id', 'name', 'code'],
-        },
+        { model: Enquiry, as: 'enquiry', attributes: ['id', 'name', 'email', 'phone', 'candidateStatus'] },
+        { model: User, as: 'instructor', attributes: ['id', 'name', 'email'] },
+        { model: Batch, as: 'batch', attributes: ['id', 'name', 'code'] },
       ],
     });
 
@@ -443,149 +507,165 @@ exports.addInterviewFeedback = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in addInterviewFeedback:', error);
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// PUT API: Update mock interview details with form data and file upload
-exports.updateMockInterview = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
+// POST API: Record standalone Mock Rating + Feedback for a student in a batch
+exports.createMockRating = async (req, res) => {
+  try {
+    const { batchId, enquiryId, topic = 'Mock Interview', feedback, techScore, commScore, probScore, score } = req.body || {};
+    const instructorId = req.user?.userId || req.user?.id;
 
+    if (!batchId || !enquiryId) {
+      return res.status(400).json({ success: false, message: 'batchId and enquiryId are required' });
+    }
+
+    const [batch, student] = await Promise.all([Batch.findByPk(batchId), Enquiry.findByPk(enquiryId)]);
+    if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
+    if (!student) return res.status(404).json({ success: false, message: 'Student not found' });
+
+    const vals = [techScore, commScore, probScore].map(Number).filter((n) => !Number.isNaN(n) && n > 0);
+    const computedScore = score !== undefined && score !== null
+      ? Number(score)
+      : vals.length
+      ? Number(((vals.reduce((a, b) => a + b, 0) / vals.length) * 2).toFixed(1))
+      : 8;
+
+    const created = await MockInterview.create({
+      batchId: batch.id,
+      enquiryId: student.id,
+      instructorId,
+      studentName: student.name,
+      studentEmail: student.email,
+      topic,
+      interviewDate: new Date().toISOString().slice(0, 10),
+      interviewTime: new Date().toTimeString().slice(0, 5),
+      mode: 'online',
+      status: 'attended',
+      feedback: feedback ? String(feedback).trim() : null,
+      score: computedScore,
+      techScore: techScore ? Number(techScore) : null,
+      commScore: commScore ? Number(commScore) : null,
+      probScore: probScore ? Number(probScore) : null,
+      outOf: 10,
+    });
+
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: student.id,
+      actorType: 'user',
+      actorId: instructorId,
+      actorName: req.user?.name || 'Trainer',
+      batchId: batch.id,
+      type: 'mock_rated',
+      title: `Mock rating recorded — ${computedScore}/10`,
+      message: `${req.user?.name || 'Your trainer'} rated your ${topic} mock interview (${computedScore}/10)${feedback ? `: "${feedback}"` : '.'}`,
+      metadata: { batchId: batch.id, mockId: created.id, tab: 'mock' },
+    });
+
+    return res.status(201).json({
+      success: true,
+      message: 'Mock rating saved and learner notified',
+      data: created,
+    });
+  } catch (error) {
+    console.error('Error in createMockRating:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// PUT API: Update mock interview details (supports JSON and FormData; promotes requested -> scheduled)
+exports.updateMockInterview = async (req, res) => {
   try {
     const { interviewId } = req.params;
-    const [fields, files] = await form.parse(req);
+    const [fields, files] = await parseBodyOrForm(req);
 
-    // Extract fields from FormData
-    const interviewDate = fields.interviewDate ? fields.interviewDate[0] : null;
-    const interviewTime = fields.interviewTime ? fields.interviewTime[0] : null;
-    const mode = fields.mode ? fields.mode[0] : null;
-    const interviewLink = fields.interviewLink ? fields.interviewLink[0] : null;
-    const studentName = fields.studentName ? fields.studentName[0] : null;
-    const removeDocument = fields.removeDocument ? fields.removeDocument[0] : 'false';
+    const interviewDate = pickField(fields.interviewDate);
+    const interviewTime = pickField(fields.interviewTime);
+    const mode = pickField(fields.mode);
+    const interviewLink = pickField(fields.interviewLink);
+    const studentName = pickField(fields.studentName);
+    const topic = pickField(fields.topic);
+    const description = pickField(fields.description);
+    const status = pickField(fields.status);
+    const removeDocument = pickField(fields.removeDocument) || 'false';
 
-    // Validate interviewId
     if (!interviewId) {
-      return res.status(400).json({
-        success: false,
-        message: 'interviewId is required',
-      });
+      return res.status(400).json({ success: false, message: 'interviewId is required' });
     }
 
-    // Find the interview
     const interview = await MockInterview.findByPk(interviewId);
     if (!interview) {
-      return res.status(404).json({
-        success: false,
-        message: 'Interview not found',
-      });
+      return res.status(404).json({ success: false, message: 'Interview not found' });
     }
 
-    // Validate mode if provided
-    if (mode && !['online', 'offline'].includes(mode.toLowerCase())) {
-      return res.status(400).json({
-        success: false,
-        message: 'mode must be either "online" or "offline"',
-      });
+    if (mode && !['online', 'offline'].includes(String(mode).toLowerCase())) {
+      return res.status(400).json({ success: false, message: 'mode must be either "online" or "offline"' });
     }
 
-    // Normalize mode to lowercase if provided
-    const normalizedMode = mode ? mode.toLowerCase() : interview.mode;
+    const normalizedMode = mode ? String(mode).toLowerCase() : interview.mode;
 
-    // Validate online mode has interview link
-    let finalInterviewLink = interviewLink;
-    if (normalizedMode === 'online' && mode && !finalInterviewLink && !interview.interviewLink) {
+    let finalInterviewLink = interviewLink !== undefined ? interviewLink : interview.interviewLink;
+    if (normalizedMode === 'online' && !finalInterviewLink) {
       const chars = 'abcdefghijklmnopqrstuvwxyz';
-      const randomString = (length) => Array.from({length}, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-      
-      // Fetch instructor for the name
+      const randomString = (length) => Array.from({ length }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
       const instructor = await User.findByPk(interview.instructorId);
       const sName = encodeURIComponent(studentName || interview.studentName || 'Student');
       const iName = encodeURIComponent((instructor && instructor.name) || 'Instructor');
-      
       finalInterviewLink = `https://meet.google.com/${randomString(3)}-${randomString(4)}-${randomString(3)}?student=${sName}&instructor=${iName}`;
     }
 
-    // Update fields if provided
     if (interviewDate) interview.interviewDate = interviewDate;
     if (interviewTime) interview.interviewTime = interviewTime;
     if (mode) interview.mode = normalizedMode;
-    if (finalInterviewLink) interview.interviewLink = finalInterviewLink;
+    if (finalInterviewLink !== undefined) interview.interviewLink = normalizedMode === 'offline' ? null : finalInterviewLink;
     if (studentName) interview.studentName = studentName;
-
-    // For offline mode, clear the interview link
-    if (normalizedMode === 'offline') {
-      interview.interviewLink = null;
+    if (topic !== undefined) interview.topic = topic;
+    if (description !== undefined) interview.description = description;
+    if (status && ['requested', 'scheduled', 'attended', 'not-attended', 'cancelled'].includes(status)) {
+      interview.status = status;
+    } else if (interview.status === 'requested' && interviewDate && interviewTime) {
+      interview.status = 'scheduled';
     }
 
-    // Handle document upload if provided
-    const uploadedFile = files.document ? files.document[0] : null;
-
+    const uploadedFile = files.document ? (Array.isArray(files.document) ? files.document[0] : files.document) : null;
     if (uploadedFile) {
-      // Delete old document if it exists
-      if (interview.documentUpload) {
-        try {
-          const oldPublicId = interview.documentUpload.split('/').pop().split('.')[0];
-          await deleteDocument(`enquiry_system/${oldPublicId}`);
-        } catch (deleteError) {
-          console.warn('Failed to delete old document:', deleteError);
-        }
-      }
-
-      // Upload new document
       const fileBuffer = await fs.readFile(uploadedFile.filepath);
       const ext = path.extname(uploadedFile.originalFilename || uploadedFile.newFilename || '');
       const uniqueName = `mock-interview-${interviewId}-${Date.now()}${ext}`;
-
       try {
         const uploadResult = await uploadDocument(fileBuffer, uniqueName);
         interview.documentUpload = uploadResult.secure_url;
-      } catch (uploadError) {
-        console.error('Cloudinary upload error:', uploadError);
-        await fs.unlink(uploadedFile.filepath).catch(() => { });
-        return res.status(400).json({
-          success: false,
-          message: 'Failed to upload document',
-          error: uploadError.message,
-        });
       } finally {
-        await fs.unlink(uploadedFile.filepath).catch(() => { });
+        await fs.unlink(uploadedFile.filepath).catch(() => {});
       }
     }
 
-    // Handle document removal if requested
     if (removeDocument === 'true' && interview.documentUpload) {
-      try {
-        const publicId = interview.documentUpload.split('/').pop().split('.')[0];
-        await deleteDocument(`enquiry_system/${publicId}`);
-        interview.documentUpload = null;
-      } catch (deleteError) {
-        console.warn('Failed to delete document:', deleteError);
-      }
+      interview.documentUpload = null;
     }
 
     await interview.save();
 
-    // Fetch the updated interview with associations
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: interview.enquiryId,
+      actorType: 'user',
+      actorId: req.user?.userId || req.user?.id || interview.instructorId,
+      actorName: req.user?.name || 'Trainer',
+      batchId: interview.batchId,
+      type: 'mock_scheduled',
+      title: `Mock interview ${interview.status === 'scheduled' ? 'scheduled' : 'updated'}`,
+      message: `Your mock interview${interview.topic ? ` (${interview.topic})` : ''} is ${interview.status} for ${interview.interviewDate || 'TBA'} at ${interview.interviewTime || 'TBA'}.`,
+      metadata: { batchId: interview.batchId, mockId: interview.id, tab: 'mock' },
+    });
+
     const updatedInterview = await MockInterview.findByPk(interviewId, {
       include: [
-        {
-          model: Enquiry,
-          as: 'enquiry',
-          attributes: ['id', 'name', 'email', 'phone', 'candidateStatus'],
-        },
-        {
-          model: User,
-          as: 'instructor',
-          attributes: ['id', 'name', 'email'],
-        },
-        {
-          model: Batch,
-          as: 'batch',
-          attributes: ['id', 'name', 'code'],
-        },
+        { model: Enquiry, as: 'enquiry', attributes: ['id', 'name', 'email', 'phone', 'candidateStatus'] },
+        { model: User, as: 'instructor', attributes: ['id', 'name', 'email'] },
+        { model: Batch, as: 'batch', attributes: ['id', 'name', 'code'] },
       ],
     });
 
@@ -596,10 +676,7 @@ exports.updateMockInterview = async (req, res) => {
     });
   } catch (error) {
     console.error('Error in updateMockInterview:', error);
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
 
@@ -666,7 +743,7 @@ exports.deleteMockInterview = async (req, res) => {
   }
 };
 
-// POST API: Student books a self-serve mock interview slot for their batch
+// POST API: Student requests or books a mock interview slot for their batch
 exports.studentBookMockInterview = async (req, res) => {
   try {
     const enquiryId = req.enquiry?.enquiryId;
@@ -674,13 +751,13 @@ exports.studentBookMockInterview = async (req, res) => {
       return res.status(401).json({ success: false, message: 'Student authentication required' });
     }
 
-    const { batchId, interviewDate, interviewTime, mode } = req.body || {};
+    const { batchId, interviewDate, interviewTime, mode, topic, trainerName, description, status } = req.body || {};
     const parsedBatchId = parseInt(batchId, 10);
 
-    if (!parsedBatchId || Number.isNaN(parsedBatchId) || !interviewDate || !interviewTime) {
+    if (!parsedBatchId || Number.isNaN(parsedBatchId)) {
       return res.status(400).json({
         success: false,
-        message: 'batchId, interviewDate, and interviewTime are required',
+        message: 'batchId is required',
       });
     }
 
@@ -722,13 +799,21 @@ exports.studentBookMockInterview = async (req, res) => {
       return res.status(403).json({ success: false, message: 'You are not enrolled in this batch' });
     }
 
-    const instructorId = batch.instructorId || batch.createdBy;
+    let instructorId = batch.instructorId || batch.createdBy;
+    if (trainerName) {
+      const matchedTrainer = await User.findOne({
+        where: { name: String(trainerName).trim(), role: 'INSTRUCTOR' },
+      });
+      if (matchedTrainer) instructorId = matchedTrainer.id;
+    }
+
     if (!instructorId) {
       return res.status(400).json({ success: false, message: 'No instructor assigned to this batch yet' });
     }
 
+    const targetStatus = status === 'scheduled' ? 'scheduled' : 'requested';
     let interviewLink = null;
-    if (normalizedMode === 'online') {
+    if (targetStatus === 'scheduled' && normalizedMode === 'online') {
       const chars = 'abcdefghijklmnopqrstuvwxyz';
       const rand = (len) => Array.from({ length: len }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
       interviewLink = `https://meet.google.com/${rand(3)}-${rand(4)}-${rand(3)}`;
@@ -740,11 +825,26 @@ exports.studentBookMockInterview = async (req, res) => {
       instructorId,
       studentName: student.name,
       studentEmail: student.email,
-      interviewDate,
-      interviewTime,
+      topic: topic ? String(topic).trim() : 'Mock Interview Request',
+      description: description ? String(description).trim() : null,
+      interviewDate: interviewDate || null,
+      interviewTime: interviewTime || null,
       mode: normalizedMode,
       interviewLink,
-      status: 'scheduled',
+      status: targetStatus,
+    });
+
+    await createNotification({
+      recipientType: 'user',
+      recipientId: instructorId,
+      actorType: 'enquiry',
+      actorId: enquiryId,
+      actorName: student.name,
+      batchId: batch.id,
+      type: 'mock_requested',
+      title: `Mock interview request — ${student.name}`,
+      message: `${student.name} (${student.isUnpaidIntern ? 'Unpaid Intern' : 'Student'}) requested a mock interview${topic ? ` on "${topic}"` : ''} in ${batch.name || batch.code}.`,
+      metadata: { batchId: batch.id, mockId: created.id, tab: 'mock' },
     });
 
     const withIncludes = await MockInterview.findByPk(created.id, {
@@ -756,7 +856,7 @@ exports.studentBookMockInterview = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: 'Mock interview slot booked successfully',
+      message: 'Mock interview request sent to trainer',
       data: withIncludes,
     });
   } catch (error) {

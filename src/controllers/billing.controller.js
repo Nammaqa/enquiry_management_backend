@@ -179,36 +179,43 @@ exports.createOrUpdateBilling = async (req, res) => {
     }
 
     let billing = await Billing.findOne({ where: { enquiryId } });
+    const isUnpaidIntern = Boolean(enquiry.isUnpaidIntern);
 
     // CASE 1: Package-based billing
     if (packageType === 'package') {
-      const finalDiscount = toMoney(discount);
-      const gstPercentage = toMoney(gst);
+      const finalDiscount = isUnpaidIntern ? 0 : toMoney(discount);
+      const gstPercentage = isUnpaidIntern ? 0 : toMoney(gst);
       const currentPackageCost = billing ? toOptionalMoney(billing.packageCost) : undefined;
       const requestedPackageCost = toOptionalMoney(packageCost);
       const requestedAmountPaid = toOptionalMoney(amountPaid);
-      const resolvedPackageCost = requestedPackageCost !== undefined
-        ? requestedPackageCost
-        : currentPackageCost !== undefined
-          ? currentPackageCost
-          : requestedAmountPaid !== undefined
-            ? requestedAmountPaid
-            : undefined;
+      const resolvedPackageCost = isUnpaidIntern
+        ? 0
+        : requestedPackageCost !== undefined
+          ? requestedPackageCost
+          : currentPackageCost !== undefined
+            ? currentPackageCost
+            : requestedAmountPaid !== undefined
+              ? requestedAmountPaid
+              : undefined;
 
       if (resolvedPackageCost === undefined) {
         return res.status(400).json({ message: 'Package cost is required for a new billing record' });
       }
 
-      const finalAmountPaid = requestedAmountPaid !== undefined ? requestedAmountPaid : 0;
+      const finalAmountPaid = isUnpaidIntern ? 0 : (requestedAmountPaid !== undefined ? requestedAmountPaid : 0);
       const costAfterDiscount = resolvedPackageCost - finalDiscount;
       const gstAmount = costAfterDiscount * (gstPercentage / 100);
       const totalCost = costAfterDiscount;
-      const balance = parseFloat((totalCost - finalAmountPaid).toFixed(2));
+      const balance = Math.max(0, parseFloat((totalCost - finalAmountPaid).toFixed(2)));
 
       if (billing) {
-        // ACCUMULATE the new payment with existing amount paid
-        const newTotalAmountPaid = parseFloat((parseFloat(billing.amountPaid) + finalAmountPaid).toFixed(2));
-        const newBalance = parseFloat((totalCost - newTotalAmountPaid).toFixed(2));
+        // ACCUMULATE the new payment with existing amount paid (reset to 0 for unpaid intern)
+        const newTotalAmountPaid = isUnpaidIntern
+          ? 0
+          : parseFloat((parseFloat(billing.amountPaid) + finalAmountPaid).toFixed(2));
+        const newBalance = isUnpaidIntern
+          ? 0
+          : Math.max(0, parseFloat((totalCost - newTotalAmountPaid).toFixed(2)));
 
         billing.packageCost = resolvedPackageCost;
         billing.amountPaid = newTotalAmountPaid;
@@ -296,6 +303,15 @@ exports.createOrUpdateBilling = async (req, res) => {
 
       // Build subject-wise breakdown
       const breakdown = subjects.map(subject => {
+        if (isUnpaidIntern) {
+          return {
+            subjectId: subject.id,
+            subjectName: subject.name,
+            fee: 0,
+            paid: 0,
+            balance: 0
+          };
+        }
         const subjectPayment = normalizedSubjectPayments.find(p => Number(p.subjectId) === Number(subject.id)) || {};
         const fee = getAmountFromValue(subjectPayment) ??
           getTargetedSubjectFee(enquiry.targetedFees, subject.id) ??
@@ -314,18 +330,19 @@ exports.createOrUpdateBilling = async (req, res) => {
       });
 
       // Calculate totals
-      const totalPackageCost = breakdown.reduce((sum, b) => sum + b.fee, 0);
-      const totalAmountPaid = breakdown.reduce((sum, b) => sum + b.paid, 0);
-      const finalDiscount = toMoney(discount);
-      const gstPercentage = toMoney(gst);
+      const totalPackageCost = isUnpaidIntern ? 0 : breakdown.reduce((sum, b) => sum + b.fee, 0);
+      const totalAmountPaid = isUnpaidIntern ? 0 : breakdown.reduce((sum, b) => sum + b.paid, 0);
+      const finalDiscount = isUnpaidIntern ? 0 : toMoney(discount);
+      const gstPercentage = isUnpaidIntern ? 0 : toMoney(gst);
 
       const costAfterDiscount = totalPackageCost - finalDiscount;
       const gstAmount = costAfterDiscount * (gstPercentage / 100);
       const totalCost = costAfterDiscount;  // Package cost already includes GST
-      const balance = totalCost - totalAmountPaid;
+      const balance = Math.max(0, totalCost - totalAmountPaid);
 
       if (billing) {
         const isDuplicateFirstSubjectPayment =
+          !isUnpaidIntern &&
           billing.packageType === 'individual' &&
           toMoney(billing.amountPaid) === toMoney(totalAmountPaid) &&
           sameSubjectSelection(billing.subjectIds, subjectIds) &&
@@ -338,9 +355,13 @@ exports.createOrUpdateBilling = async (req, res) => {
           });
         }
 
-        // ACCUMULATE the new payment with existing amount paid
-        const newTotalAmountPaidIndividual = parseFloat((parseFloat(billing.amountPaid) + parseFloat(totalAmountPaid)).toFixed(2));
-        const newBalanceIndividual = parseFloat((totalCost - newTotalAmountPaidIndividual).toFixed(2));
+        // ACCUMULATE the new payment with existing amount paid (reset to 0 for unpaid intern)
+        const newTotalAmountPaidIndividual = isUnpaidIntern
+          ? 0
+          : parseFloat((parseFloat(billing.amountPaid) + parseFloat(totalAmountPaid)).toFixed(2));
+        const newBalanceIndividual = isUnpaidIntern
+          ? 0
+          : Math.max(0, parseFloat((totalCost - newTotalAmountPaidIndividual).toFixed(2)));
 
         billing.packageCost = parseFloat(totalPackageCost.toFixed(2));
         billing.amountPaid = newTotalAmountPaidIndividual;
@@ -432,7 +453,7 @@ exports.getBillingByEnquiryId = async (req, res) => {
     if (!billing) {
       const maxBillingId = await Billing.max('id');
       const nextInvoiceNumber = formatInvoiceNumber((maxBillingId || 0) + 1);
-      const draftPackageCost = getDraftPackageCost(enquiry);
+      const draftPackageCost = enquiry.isUnpaidIntern ? 0 : getDraftPackageCost(enquiry);
 
       return res.status(200).json({
         id: null,
@@ -690,18 +711,58 @@ exports.updateBilling = async (req, res) => {
       return res.status(404).json({ message: 'Billing not found' });
     }
 
-    const { packageCost, amountPaid, discount } = req.body;
+    const {
+      packageCost,
+      amountPaid,
+      discount,
+      gst,
+      gstAmount,
+      packageType,
+      subjectIds,
+      subjectWiseBreakdown,
+    } = req.body;
 
-    if (packageCost === undefined && amountPaid === undefined && discount === undefined) {
+    if (
+      packageCost === undefined &&
+      amountPaid === undefined &&
+      discount === undefined &&
+      gst === undefined &&
+      gstAmount === undefined &&
+      packageType === undefined &&
+      subjectIds === undefined &&
+      subjectWiseBreakdown === undefined
+    ) {
       return res.status(400).json({
         message: 'At least one field (packageCost, amountPaid, discount) is required to update billing',
       });
     }
 
-    billing.packageCost = packageCost !== undefined ? packageCost : billing.packageCost;
-    billing.amountPaid = amountPaid !== undefined ? amountPaid : billing.amountPaid;
-    billing.discount = discount !== undefined ? discount : billing.discount;
-    billing.balance = billing.packageCost - billing.discount - billing.amountPaid;
+    const enquiry = await Enquiry.findByPk(billing.enquiryId);
+    const isUnpaidIntern = Boolean(enquiry?.isUnpaidIntern);
+
+    if (packageType !== undefined) billing.packageType = packageType;
+    if (subjectIds !== undefined) billing.subjectIds = subjectIds;
+    if (subjectWiseBreakdown !== undefined) billing.subjectWiseBreakdown = subjectWiseBreakdown;
+
+    if (isUnpaidIntern) {
+      billing.packageCost = 0;
+      billing.amountPaid = 0;
+      billing.discount = 0;
+      billing.gst = 0;
+      billing.gstAmount = 0;
+      billing.balance = 0;
+    } else {
+      billing.packageCost = packageCost !== undefined ? packageCost : billing.packageCost;
+      billing.amountPaid = amountPaid !== undefined ? amountPaid : billing.amountPaid;
+      billing.discount = discount !== undefined ? discount : billing.discount;
+      if (gst !== undefined) billing.gst = gst;
+      if (gstAmount !== undefined) billing.gstAmount = gstAmount;
+      billing.balance = Math.max(
+        0,
+        parseFloat((Number(billing.packageCost) - Number(billing.discount || 0) - Number(billing.amountPaid || 0)).toFixed(2))
+      );
+    }
+
     billing.invoiceNumber = billing.invoiceNumber || formatInvoiceNumber(billing.id, billing.createdAt || new Date());
 
     await billing.save();

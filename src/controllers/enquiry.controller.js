@@ -29,6 +29,34 @@ const parseDatabaseLengthError = (error) => {
   return null;
 };
 
+const computePaymentStatus = (billing, isUnpaidIntern = false) => {
+  if (isUnpaidIntern || !billing) {
+    return 'not paid';
+  }
+
+  const amountPaid = parseFloat(billing.amountPaid || 0);
+  const balance = parseFloat(billing.balance || 0);
+  const packageCost = parseFloat(billing.packageCost || 0);
+
+  if (packageCost > 0 && (balance === 0 || amountPaid >= packageCost)) {
+    return 'fully paid';
+  }
+  if (amountPaid > 0 && balance > 0) {
+    return 'partially paid';
+  }
+  return 'not paid';
+};
+
+const zeroOutTargetedFees = (fees) => {
+  if (!fees || typeof fees !== 'object' || Array.isArray(fees)) {
+    return fees;
+  }
+  return Object.keys(fees).reduce((acc, key) => {
+    acc[key] = 0;
+    return acc;
+  }, {});
+};
+
 /**
  * CREATE Enquiry (ADMIN only)
  * Creates a new enquiry with all details: personal info, enrollment details, and preferences
@@ -294,7 +322,7 @@ exports.getAllEnquiries = async (req, res) => {
         {
           model: require('../models').Billing,
           as: 'billing',
-          attributes: ['id', 'packageCost', 'amountPaid', 'discount', 'balance'],
+          attributes: ['id', 'packageCost', 'amountPaid', 'discount', 'balance', 'updatedAt'],
           required: false,
         },
         {
@@ -327,21 +355,7 @@ exports.getAllEnquiries = async (req, res) => {
     // Format response with payment status
     const formattedEnquiries = enquiries.map(enquiry => {
       const enquiryData = enquiry.toJSON();
-      let paymentStatus = 'not paid';
-
-      if (enquiryData.billing) {
-        const amountPaid = parseFloat(enquiryData.billing.amountPaid || 0);
-        const balance = parseFloat(enquiryData.billing.balance || 0);
-        const packageCost = parseFloat(enquiryData.billing.packageCost || 0);
-
-        if (balance === 0 || amountPaid >= packageCost) {
-          paymentStatus = 'fully paid';
-        } else if (amountPaid > 0 && balance > 0) {
-          paymentStatus = 'partially paid';
-        } else {
-          paymentStatus = 'not paid';
-        }
-      }
+      const paymentStatus = computePaymentStatus(enquiryData.billing, enquiryData.isUnpaidIntern);
 
       return {
         ...enquiryData,
@@ -364,7 +378,8 @@ exports.getFullyPaidEnquiries = async (req, res) => {
     const enquiries = await Enquiry.findAll({
       where: { 
         global: true,
-        candidateStatus: 'placement' 
+        candidateStatus: 'placement',
+        isUnpaidIntern: false,
       },
       attributes: { exclude: ['password'] },
       include: [
@@ -381,17 +396,7 @@ exports.getFullyPaidEnquiries = async (req, res) => {
     const fullyPaidEnquiries = enquiries
       .map(enquiry => {
         const enquiryData = enquiry.toJSON();
-        let paymentStatus = 'not paid';
-
-        if (enquiryData.billing) {
-          const amountPaid = parseFloat(enquiryData.billing.amountPaid || 0);
-          const balance = parseFloat(enquiryData.billing.balance || 0);
-          const packageCost = parseFloat(enquiryData.billing.packageCost || 0);
-
-          if (balance === 0 || amountPaid >= packageCost) {
-            paymentStatus = 'fully paid';
-          }
-        }
+        const paymentStatus = computePaymentStatus(enquiryData.billing, enquiryData.isUnpaidIntern);
 
         return { ...enquiryData, paymentStatus };
       })
@@ -415,7 +420,7 @@ exports.getEnquiryById = async (req, res) => {
         {
           model: require('../models').Billing,
           as: 'billing',
-          attributes: ['id', 'packageCost', 'amountPaid', 'discount', 'balance'],
+          attributes: ['id', 'packageCost', 'amountPaid', 'discount', 'balance', 'updatedAt'],
           required: false,
         },
       ],
@@ -428,19 +433,7 @@ exports.getEnquiryById = async (req, res) => {
     }
 
     const enquiryData = enquiry.toJSON();
-    let paymentStatus = 'not paid';
-
-    if (enquiryData.billing) {
-      const amountPaid = parseFloat(enquiryData.billing.amountPaid || 0);
-      const balance = parseFloat(enquiryData.billing.balance || 0);
-      const packageCost = parseFloat(enquiryData.billing.packageCost || 0);
-      
-      if (balance === 0 || amountPaid >= packageCost) {
-        paymentStatus = 'fully paid';
-      } else if (amountPaid > 0 && balance > 0) {
-        paymentStatus = 'partially paid';
-      }
-    }
+    const paymentStatus = computePaymentStatus(enquiryData.billing, enquiryData.isUnpaidIntern);
 
     res.json({
       ...enquiryData,
@@ -491,7 +484,8 @@ exports.updateEnquiry = async (req, res) => {
       candidateStatus,
       passwordChanged,
       global,
-      targetedFees
+      targetedFees,
+      isUnpaidIntern
     } = req.body;
 
     const normalizedPhone = phone?.replace(/\D/g, '');
@@ -602,6 +596,11 @@ exports.updateEnquiry = async (req, res) => {
       return res.status(400).json({ message: 'global must be a boolean value' });
     }
 
+    // Validate isUnpaidIntern if provided
+    if (isUnpaidIntern !== undefined && typeof isUnpaidIntern !== 'boolean') {
+      return res.status(400).json({ message: 'isUnpaidIntern must be a boolean value' });
+    }
+
     // Validate package and subject selection
     // Determine the effective packageId and subjectIds after update
     const effectivePackageId = packageId !== undefined ? packageId : enquiry.packageId;
@@ -650,7 +649,13 @@ exports.updateEnquiry = async (req, res) => {
     if (startTime !== undefined) updateData.startTime = startTime?.trim() || null;
     if (referral !== undefined) updateData.referral = referral?.trim() || null;
     if (consent !== undefined) updateData.consent = consent;
-    if (targetedFees !== undefined) updateData.targetedFees = targetedFees;
+    const effectiveIsUnpaidIntern = isUnpaidIntern !== undefined ? isUnpaidIntern : Boolean(enquiry.isUnpaidIntern);
+    if (isUnpaidIntern !== undefined) updateData.isUnpaidIntern = isUnpaidIntern;
+    if (targetedFees !== undefined) {
+      updateData.targetedFees = effectiveIsUnpaidIntern ? zeroOutTargetedFees(targetedFees) : targetedFees;
+    } else if (isUnpaidIntern === true && enquiry.targetedFees) {
+      updateData.targetedFees = zeroOutTargetedFees(enquiry.targetedFees);
+    }
     if (candidateStatus !== undefined) updateData.candidateStatus = candidateStatus;
     if (passwordChanged !== undefined) updateData.passwordChanged = passwordChanged;
     if (global !== undefined) updateData.global = global;
@@ -682,6 +687,7 @@ exports.updateEnquiry = async (req, res) => {
         candidateStatus: enquiry.candidateStatus,
         passwordChanged: enquiry.passwordChanged,
         global: enquiry.global,
+        isUnpaidIntern: Boolean(enquiry.isUnpaidIntern),
         targetedFees: enquiry.targetedFees,
         updatedAt: enquiry.updatedAt,
       }
@@ -729,7 +735,7 @@ exports.deleteEnquiry = async (req, res) => {
 
 exports.changeEnquiryStatus = async (req, res) => {
   try {
-    const userrole = req.user.role;
+    const userrole = String(req.user.role || '').toUpperCase();
     const { enquiryId, newStatus } = req.body;
     const enquiry = await Enquiry.findByPk(enquiryId);
 
@@ -746,11 +752,21 @@ exports.changeEnquiryStatus = async (req, res) => {
       }
       enquiry.isSentBack = false;
     }
-    // Rule 2: ACCOUNTS can move from demo to class
+    // Rule 2: ACCOUNTS/ADMIN can move from demo to class, and COUNSELLOR can move unpaid interns directly to class
     else if (currentStatus === 'demo' && newStatus === 'class') {
-      if (userrole !== 'ACCOUNTS') {
-        return res.status(403).json({ message: 'Only ACCOUNTS can move from demo to class' });
+      const isUnpaidIntern = Boolean(enquiry.isUnpaidIntern);
+      if (userrole === 'ACCOUNTS' || userrole === 'ADMIN') {
+        // Allowed for any demo candidate
+      } else if (userrole === 'COUNSELLOR' && isUnpaidIntern) {
+        // Unpaid interns can be moved directly to class without fee payment
+      } else {
+        return res.status(403).json({
+          message: isUnpaidIntern
+            ? 'Only COUNSELLOR, ACCOUNTS, or ADMIN can move unpaid intern from demo to class'
+            : 'Only ACCOUNTS can move from demo to class'
+        });
       }
+      enquiry.isSentBack = false;
     }
     // Rule 3: ACCOUNTS can move from demo to enquiry stage
     else if (currentStatus === 'demo' && newStatus === 'enquiry stage') {

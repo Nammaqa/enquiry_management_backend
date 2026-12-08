@@ -3,15 +3,22 @@ const User = db.User;
 const Batch = db.Batch;
 const QRCode = require('qrcode');
 const { Formidable } = require('formidable');
+const { createNotification, notifyBatchStudents } = require('../utils/notify');
 
 // Create Batch
 exports.createBatch = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
-
   try {
-    const [fields, files] = await form.parse(req);
+    let fields = {};
+    let files = {};
+    const contentType = req.headers['content-type'] || '';
+    if (contentType.includes('multipart/form-data')) {
+      const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
+      [fields, files] = await form.parse(req);
+    } else {
+      fields = req.body || {};
+    }
 
-    // Extract fields from formidable (handle both array and string values)
+    // Extract fields from formidable or JSON body (handle both array and string values)
     const extractField = (field) => Array.isArray(field) ? field[0] : field;
     
     const name = fields.name ? extractField(fields.name) : null;
@@ -150,6 +157,22 @@ exports.createBatch = async (req, res) => {
 
     console.log('Batch created:', batch?.dataValues);
 
+    // Notify assigned instructor (trainer)
+    if (batch.instructorId) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: batch.instructorId,
+        actorType: 'user',
+        actorId: userId,
+        actorName: req.user?.name || 'Admin',
+        batchId: batch.id,
+        type: 'batch_assigned',
+        title: `New batch assigned — ${batch.name} (${batch.code})`,
+        message: `You have been assigned as trainer for batch ${batch.name} (${batch.code}) with status "${batch.status}".`,
+        metadata: { batchId: batch.id, batchCode: batch.code, status: batch.status },
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: approvalStatus === 'pending'
@@ -199,28 +222,7 @@ exports.getAvailableBatches = async (req, res) => {
       order: [['createdAt', 'DESC']],
     });
 
-    
-      const batchData = batch.toJSON();
-      if (batchData.enrolledStudents) {
-        batchData.enrolledStudents = batchData.enrolledStudents.map(student => {
-          let paymentStatus = 'not paid';
-          if (student.billing) {
-            const amountPaid = parseFloat(student.billing.amountPaid || 0);
-            const balance = parseFloat(student.billing.balance || 0);
-            const packageCost = parseFloat(student.billing.packageCost || 0);
-            if (balance === 0 || amountPaid >= packageCost) {
-              paymentStatus = 'fully paid';
-            } else if (amountPaid > 0 && balance > 0) {
-              paymentStatus = 'partially paid';
-            }
-          }
-          return {
-            ...student,
-            paymentStatus
-          };
-        });
-      }
-      res.status(200).json({
+    res.status(200).json({
       success: true,
       message: 'Available batches created by Admin/Counsellor',
       total: batches.length,
@@ -240,6 +242,27 @@ exports.getBatches = async (req, res) => {
     let batches;
 
     // Instructors can only see approved batches assigned to their user account.
+    const batchUserIncludes = [
+      {
+        model: db.User,
+        attributes: ['id', 'name', 'email'],
+        foreignKey: 'createdBy',
+        as: 'creator',
+      },
+      {
+        model: db.User,
+        attributes: ['id', 'name', 'email'],
+        foreignKey: 'instructorId',
+        as: 'instructor',
+      },
+      {
+        model: db.Subject,
+        attributes: ['id', 'name', 'code', 'image', 'overview', 'syllabus', 'prerequisites', 'startDate'],
+        foreignKey: 'subjectId',
+        as: 'subject',
+      },
+    ];
+
     if (userRole === 'INSTRUCTOR') {
       batches = await Batch.findAll({
         where: {
@@ -247,40 +270,14 @@ exports.getBatches = async (req, res) => {
           approvalStatus: 'approved',
         },
         attributes: { include: ['sessionQr'] },
-        include: [
-          {
-            model: db.User,
-            attributes: ['id', 'name', 'email'],
-            foreignKey: 'createdBy',
-            as: 'creator',
-          },
-          {
-            model: db.Subject,
-            attributes: ['id', 'name', 'code', 'image', 'overview', 'syllabus', 'prerequisites', 'startDate'],
-            foreignKey: 'subjectId',
-            as: 'subject',
-          },
-        ],
+        include: batchUserIncludes,
         order: [['createdAt', 'DESC']],
       });
     } else if (userRole === 'ADMIN' || userRole === 'COUNSELLOR') {
       // Admin/Counsellor can see all batches
       batches = await Batch.findAll({
         attributes: { include: ['sessionQr'] },
-        include: [
-          {
-            model: db.User,
-            attributes: ['id', 'name', 'email'],
-            foreignKey: 'createdBy',
-            as: 'creator',
-          },
-          {
-            model: db.Subject,
-            attributes: ['id', 'name', 'code', 'image', 'overview', 'syllabus', 'prerequisites', 'startDate'],
-            foreignKey: 'subjectId',
-            as: 'subject',
-          },
-        ],
+        include: batchUserIncludes,
         order: [['createdAt', 'DESC']],
       });
     } else {
@@ -307,6 +304,8 @@ exports.getBatches = async (req, res) => {
       batchesWithCount = batches.map(b => {
         const batchObj = b.toJSON();
         batchObj.enrolledCount = enrollmentMap[b.id] || 0;
+        const st = String(batchObj.status || '').toLowerCase();
+        batchObj.batchGroup = (st === 'completed' || st === 'closed') ? 'completed' : 'active';
         return batchObj;
       });
     }
@@ -385,7 +384,7 @@ exports.getBatchDetails = async (req, res) => {
         {
           model: db.Enquiry,
           as: 'enrolledStudents',
-          attributes: ['id', 'name', 'email', 'phone', 'candidateStatus'],
+          attributes: ['id', 'name', 'email', 'phone', 'candidateStatus', 'isUnpaidIntern'],
             include: [{
               model: db.Billing,
               as: 'billing',
@@ -405,12 +404,13 @@ exports.getBatchDetails = async (req, res) => {
     const batchData = batch.toJSON();
     if (batchData.enrolledStudents) {
       batchData.enrolledStudents = batchData.enrolledStudents.map(student => {
+        const isUnpaidIntern = Boolean(student.isUnpaidIntern);
         let paymentStatus = 'not paid';
-        if (student.billing) {
+        if (student.billing && !isUnpaidIntern) {
           const amountPaid = parseFloat(student.billing.amountPaid || 0);
           const balance = parseFloat(student.billing.balance || 0);
           const packageCost = parseFloat(student.billing.packageCost || 0);
-          if (balance === 0 || amountPaid >= packageCost) {
+          if (packageCost > 0 && (balance === 0 || amountPaid >= packageCost)) {
             paymentStatus = 'fully paid';
           } else if (amountPaid > 0 && balance > 0) {
             paymentStatus = 'partially paid';
@@ -418,6 +418,11 @@ exports.getBatchDetails = async (req, res) => {
         }
         return {
           ...student,
+          isUnpaidIntern,
+          type: isUnpaidIntern ? 'unpaid' : 'paid',
+          typeLabel: isUnpaidIntern ? 'Unpaid' : 'Paid',
+          learnerType: isUnpaidIntern ? 'unpaid-intern' : 'student',
+          learnerRoleLabel: isUnpaidIntern ? 'Unpaid Intern' : 'Student',
           paymentStatus
         };
       });
@@ -435,11 +440,18 @@ exports.getBatchDetails = async (req, res) => {
 
 // Update Batch (instructor updates go to pending, admin/counsellor can update freely)
 exports.updateBatch = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
-
   try {
-    const [fields, files] = await form.parse(req);
+    let fields = {};
+    let files = {};
+    const contentType = req.headers['content-type'] || '';
+    if (contentType.includes('multipart/form-data')) {
+      const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
+      [fields, files] = await form.parse(req);
+    } else {
+      fields = req.body || {};
+    }
     const { batchId } = req.params;
+    const pick = (v) => (Array.isArray(v) ? v[0] : v);
 
     // Helper function to validate date
     const isValidDate = (dateString) => {
@@ -448,20 +460,18 @@ exports.updateBatch = async (req, res) => {
       return date instanceof Date && !isNaN(date);
     };
 
-    //live db  test
-    // Extract fields from formidable
-    const name = fields.name ? fields.name[0] : null;
-    const code = fields.code ? fields.code[0] : null;
-    const sessionStartDate = fields.sessionStartDate ? fields.sessionStartDate[0] : null;
-    const sessionEndDate = fields.sessionEndDate ? fields.sessionEndDate[0] : null;
-    const sessionTime = fields.sessionTime ? fields.sessionTime[0] : null;
-    const sessionLink = fields.sessionLink ? fields.sessionLink[0] : null;
-    const status = fields.status ? fields.status[0] : null;
-    const numberOfStudents = fields.numberOfStudents ? parseInt(fields.numberOfStudents[0]) : null;
-    const subjectId = fields.subjectId ? parseInt(fields.subjectId[0]) : null;
-    const instructorId = fields.instructorId ? parseInt(fields.instructorId[0]) : null;
-    const approvalStatus = fields.approvalStatus ? fields.approvalStatus[0] : null;
-    const imageFile = files.image ? files.image[0] : null;
+    const name = fields.name !== undefined ? pick(fields.name) : null;
+    const code = fields.code !== undefined ? pick(fields.code) : null;
+    const sessionStartDate = fields.sessionStartDate !== undefined ? pick(fields.sessionStartDate) : null;
+    const sessionEndDate = fields.sessionEndDate !== undefined ? pick(fields.sessionEndDate) : null;
+    const sessionTime = fields.sessionTime !== undefined ? pick(fields.sessionTime) : null;
+    const sessionLink = fields.sessionLink !== undefined ? pick(fields.sessionLink) : null;
+    const status = fields.status !== undefined ? pick(fields.status) : null;
+    const numberOfStudents = fields.numberOfStudents !== undefined && pick(fields.numberOfStudents) !== null ? parseInt(pick(fields.numberOfStudents)) : undefined;
+    const subjectId = fields.subjectId !== undefined && pick(fields.subjectId) !== null ? parseInt(pick(fields.subjectId)) : undefined;
+    const instructorId = fields.instructorId !== undefined && pick(fields.instructorId) !== null ? parseInt(pick(fields.instructorId)) : undefined;
+    const approvalStatus = fields.approvalStatus !== undefined ? pick(fields.approvalStatus) : null;
+    const imageFile = files.image ? (Array.isArray(files.image) ? files.image[0] : files.image) : null;
 
     const userId = req.user.userId || req.user.id;
     const userRole = String(req.user.role || '').toUpperCase();
@@ -471,6 +481,10 @@ exports.updateBatch = async (req, res) => {
     if (!batch) {
       return res.status(404).json({ message: 'Batch not found' });
     }
+
+    const prevInstructorId = batch.instructorId;
+    const prevStatus = batch.status;
+    const prevSessionLink = batch.sessionLink;
 
     // Instructors can only update their own batches or approved batches created by admin/counsellor
     if (userRole === 'INSTRUCTOR') {
@@ -557,6 +571,48 @@ exports.updateBatch = async (req, res) => {
 
     console.log('Batch updated:', batch?.dataValues);
 
+    // Notify trainer if newly assigned / reassigned
+    if (batch.instructorId && Number(batch.instructorId) !== Number(prevInstructorId)) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: batch.instructorId,
+        actorType: 'user',
+        actorId: userId,
+        actorName: req.user?.name || 'Admin',
+        batchId: batch.id,
+        type: 'batch_assigned',
+        title: `Assigned to batch ${batch.name} (${batch.code})`,
+        message: `You have been assigned as trainer for batch ${batch.name} (${batch.code}).`,
+        metadata: { batchId: batch.id, batchCode: batch.code },
+      });
+    }
+
+    if (batch.status && batch.status !== prevStatus) {
+      await notifyBatchStudents({
+        batchId: batch.id,
+        actorType: 'user',
+        actorId: userId,
+        actorName: req.user?.name || 'Admin',
+        type: 'batch_status_updated',
+        title: `Batch status updated — ${batch.name}`,
+        message: `Batch ${batch.name} (${batch.code}) is now "${batch.status}".`,
+        metadata: { batchId: batch.id, batchCode: batch.code, status: batch.status },
+      });
+    }
+
+    if (batch.sessionLink && batch.sessionLink !== prevSessionLink) {
+      await notifyBatchStudents({
+        batchId: batch.id,
+        actorType: 'user',
+        actorId: userId,
+        actorName: req.user?.name || 'Trainer',
+        type: 'class_link_updated',
+        title: `Class link updated — ${batch.name}`,
+        message: `Live class link for ${batch.name} (${batch.code}) was updated.`,
+        metadata: { batchId: batch.id, batchCode: batch.code, sessionLink: batch.sessionLink },
+      });
+    }
+
     res.status(200).json({
       success: true,
       message: userRole === 'INSTRUCTOR'
@@ -590,6 +646,10 @@ exports.updateApprovalStatus = async (req, res) => {
     if (!batch) {
       return res.status(404).json({ message: 'Batch not found' });
     }
+
+    const prevInstructorId = batch.instructorId;
+    const prevStatus = batch.status;
+    const prevSessionLink = batch.sessionLink;
 
     batch.approvalStatus = approvalStatus;
     await batch.save();
@@ -657,8 +717,42 @@ exports.addStudentstoBatch = async (req, res) => {
           enquiryId,
           mode,
         });
+        if (!student.batchId) {
+          student.batchId = batchId;
+          await student.save().catch(() => {});
+        }
         addedStudents.push(enquiryId);
+
+        // Notify the moved student / unpaid intern
+        await createNotification({
+          recipientType: 'enquiry',
+          recipientId: enquiryId,
+          actorType: 'user',
+          actorId: req.user?.userId || req.user?.id || null,
+          actorName: req.user?.name || 'Admin',
+          batchId: batch.id,
+          type: 'student_enrolled',
+          title: `Added to batch ${batch.name} (${batch.code})`,
+          message: `You have been moved to batch ${batch.name} (${batch.code}) as ${student.isUnpaidIntern ? 'an Unpaid Intern' : 'a Student'}.`,
+          metadata: { batchId: batch.id, batchCode: batch.code, learnerType: student.isUnpaidIntern ? 'unpaid-intern' : 'student' },
+        });
       }
+    }
+
+    // Notify batch instructor when students/interns are moved into the batch
+    if (addedStudents.length > 0 && batch.instructorId) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: batch.instructorId,
+        actorType: 'user',
+        actorId: req.user?.userId || req.user?.id || null,
+        actorName: req.user?.name || 'Admin',
+        batchId: batch.id,
+        type: 'student_enrolled',
+        title: `${addedStudents.length} learner(s) added to ${batch.name}`,
+        message: `${addedStudents.length} learner(s) (students / unpaid interns) were moved into your batch ${batch.name} (${batch.code}).`,
+        metadata: { batchId: batch.id, batchCode: batch.code, addedCount: addedStudents.length },
+      });
     }
 
     res.status(200).json({
@@ -761,11 +855,13 @@ exports.getInstructorSubjects = async (req, res) => {
   }
 };
 
-// Get all students for enrollment, regardless of their candidate status.
+// Get eligible students from Class List and Paid List for batch enrollment.
+// Paid type -> Student, Unpaid type (isUnpaidIntern = true) -> Unpaid Intern.
 exports.getBatchStudentsforEnrollment = async (req, res) => {
   try {
+    const includeAll = req.query.all === '1' || req.query.all === 'true';
     const students = await db.Enquiry.findAll({
-      attributes: ['id', 'name', 'email', 'phone', 'candidateStatus', 'packageId'],
+      attributes: ['id', 'name', 'email', 'phone', 'candidateStatus', 'packageId', 'isUnpaidIntern'],
       include: [
           {
             model: db.Billing,
@@ -802,32 +898,44 @@ exports.getBatchStudentsforEnrollment = async (req, res) => {
     // Format the response
     const formattedStudents = students.map(student => {
       const studentData = student.toJSON();
+      const isUnpaidIntern = Boolean(studentData.isUnpaidIntern);
 
-      
-        let paymentStatus = 'not paid';
-        if (studentData.billing) {
-          const amountPaid = parseFloat(studentData.billing.amountPaid || 0);
-          const balance = parseFloat(studentData.billing.balance || 0);
-          const packageCost = parseFloat(studentData.billing.packageCost || 0);
-          if (balance === 0 || amountPaid >= packageCost) {
-            paymentStatus = 'fully paid';
-          } else if (amountPaid > 0 && balance > 0) {
-            paymentStatus = 'partially paid';
-          }
+      let paymentStatus = 'not paid';
+      if (studentData.billing && !isUnpaidIntern) {
+        const amountPaid = parseFloat(studentData.billing.amountPaid || 0);
+        const balance = parseFloat(studentData.billing.balance || 0);
+        const packageCost = parseFloat(studentData.billing.packageCost || 0);
+        if (packageCost > 0 && (balance <= 0 || amountPaid >= packageCost)) {
+          paymentStatus = 'fully paid';
+        } else if (amountPaid > 0 && balance > 0) {
+          paymentStatus = 'partially paid';
         }
-        return {
-          paymentStatus,
+      }
+
+      const isClassCandidate = studentData.candidateStatus === 'class' || studentData.candidateStatus === 'class qualified';
+      const isFullyPaid = !isUnpaidIntern && paymentStatus === 'fully paid';
+      const isEligibleFromClassOrPaid = isClassCandidate || isFullyPaid;
+
+      return {
+        paymentStatus,
         id: studentData.id,
         name: studentData.name,
         email: studentData.email,
         phone: studentData.phone,
         candidateStatus: studentData.candidateStatus,
+        isUnpaidIntern,
+        type: isUnpaidIntern ? 'unpaid' : 'paid',
+        typeLabel: isUnpaidIntern ? 'Unpaid' : 'Paid',
+        learnerType: isUnpaidIntern ? 'unpaid-intern' : 'student',
+        learnerRoleLabel: isUnpaidIntern ? 'Unpaid Intern' : 'Student',
+        sourceList: isFullyPaid ? 'Paid List' : (isClassCandidate ? 'Class List' : 'Other'),
+        isEligibleFromClassOrPaid,
         packageId: studentData.packageId,
         enrolledBatches: studentData.enrolledBatches || [],
         packageName: studentData.package?.name || null,
-        subjectNames: studentData.package?.Subjects?.map(s => s.name) || []
+        subjectNames: (studentData.package?.subjects || studentData.package?.Subjects || []).map(s => s.name)
       };
-    });
+    }).filter(s => includeAll || s.isEligibleFromClassOrPaid);
 
     res.status(200).json({
       success: true,
@@ -863,6 +971,10 @@ exports.deleteBatch = async (req, res) => {
     if (!batch) {
       return res.status(404).json({ message: 'Batch not found' });
     }
+
+    const prevInstructorId = batch.instructorId;
+    const prevStatus = batch.status;
+    const prevSessionLink = batch.sessionLink;
 
     await batch.destroy();
 

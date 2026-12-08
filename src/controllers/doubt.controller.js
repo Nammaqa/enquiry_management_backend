@@ -1,4 +1,5 @@
 const db = require('../models');
+const { createNotification } = require('../utils/notify');
 
 const Doubt = db.Doubt;
 const Batch = db.Batch;
@@ -111,6 +112,22 @@ exports.createDoubt = async (req, res) => {
 
     const withIncludes = await Doubt.findByPk(created.id, { include: doubtIncludes });
 
+    const targetInstructorId = batch.instructorId || batch.createdBy;
+    if (targetInstructorId) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: targetInstructorId,
+        actorType: 'enquiry',
+        actorId: enquiryId,
+        actorName: withIncludes?.enquiry?.name || req.enquiry?.name || 'Student',
+        batchId: batch.id,
+        type: 'doubt_raised',
+        title: `New doubt ${created.ticketCode}: ${created.title}`,
+        message: `${withIncludes?.enquiry?.name || 'A learner'} raised a doubt in ${batch.name || batch.code}: "${created.title}".`,
+        metadata: { batchId: batch.id, doubtId: created.id, ticketCode: created.ticketCode, tab: 'doubts' },
+      });
+    }
+
     return res.status(201).json({
       success: true,
       message: 'Doubt submitted successfully',
@@ -150,6 +167,19 @@ exports.answerDoubt = async (req, res) => {
       status: status === 'resolved' ? 'resolved' : 'answered',
     });
 
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: doubt.enquiryId,
+      actorType: 'user',
+      actorId: responderId,
+      actorName: req.user?.name || 'Trainer',
+      batchId: doubt.batchId,
+      type: 'doubt_answered',
+      title: `Doubt answered (${doubt.ticketCode || `#${doubt.id}`})`,
+      message: `${req.user?.name || 'Your trainer'} replied to "${doubt.title}": "${cleanAnswer}"`,
+      metadata: { batchId: doubt.batchId, doubtId: doubt.id, tab: 'doubts' },
+    });
+
     const updated = await Doubt.findByPk(id, { include: doubtIncludes });
     return res.status(200).json({ success: true, message: 'Doubt answered successfully', data: updated });
   } catch (error) {
@@ -172,6 +202,35 @@ exports.resolveDoubt = async (req, res) => {
 
     await doubt.update({ status: 'resolved' });
     const updated = await Doubt.findByPk(id, { include: doubtIncludes });
+
+    if (req.isEnquiryStudent && doubt.instructorId) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: doubt.instructorId,
+        actorType: 'enquiry',
+        actorId: req.enquiry?.enquiryId,
+        actorName: updated?.enquiry?.name || 'Student',
+        batchId: doubt.batchId,
+        type: 'doubt_resolved',
+        title: `Doubt resolved (${doubt.ticketCode || `#${doubt.id}`})`,
+        message: `${updated?.enquiry?.name || 'Learner'} marked "${doubt.title}" as resolved.`,
+        metadata: { batchId: doubt.batchId, doubtId: doubt.id, tab: 'doubts' },
+      });
+    } else if (req.user) {
+      await createNotification({
+        recipientType: 'enquiry',
+        recipientId: doubt.enquiryId,
+        actorType: 'user',
+        actorId: req.user?.userId || req.user?.id,
+        actorName: req.user?.name || 'Trainer',
+        batchId: doubt.batchId,
+        type: 'doubt_resolved',
+        title: `Doubt resolved (${doubt.ticketCode || `#${doubt.id}`})`,
+        message: `${req.user?.name || 'Your trainer'} marked "${doubt.title}" as resolved.`,
+        metadata: { batchId: doubt.batchId, doubtId: doubt.id, tab: 'doubts' },
+      });
+    }
+
     return res.status(200).json({ success: true, message: 'Doubt marked as resolved', data: updated });
   } catch (error) {
     console.error('Error in resolveDoubt:', error);

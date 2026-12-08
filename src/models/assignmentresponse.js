@@ -47,6 +47,14 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.TEXT,
         allowNull: true,
       },
+      score: {
+        type: DataTypes.FLOAT,
+        allowNull: true,
+      },
+      rubricScores: {
+        type: DataTypes.JSONB,
+        allowNull: true,
+      },
     },
     {
       tableName: 'assignmentresponses',

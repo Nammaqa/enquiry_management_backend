@@ -1,6 +1,7 @@
 require('dotenv').config();
 const app = require('./app');
 const { sequelize } = require('./models');
+const { ensureBatchPortalSchema } = require('./utils/ensureSchema');
 
 const PORT = process.env.PORT || 3000;
 
@@ -14,6 +15,7 @@ const PORT = process.env.PORT || 3000;
       try {
         await sequelize.authenticate();
         console.log('✓ Database connected successfully');
+        await ensureBatchPortalSchema(sequelize);
         connected = true;
       } catch (error) {
         retries--;

@@ -1,46 +1,48 @@
 const db = require('../models');
 const { Batch, Enquiry, Feedback, User } = db;
+const { createNotification } = require('../utils/notify');
 
 /**
- * Submit Class Feedback (Unprotected)
- * POST /api/class-feedback?batchCode=ABC
+ * Submit Class Feedback (Student -> Trainer)
+ * POST /api/class-feedback?batchCode=ABC  OR body { batchId, email, rating, feedbackText }
  */
 exports.submitFeedback = async (req, res) => {
     try {
         const { batchCode } = req.query;
-        const { email, rating, feedbackText } = req.body;
+        const { batchId, email, rating, feedbackText } = req.body || {};
 
-        if (!batchCode || !email || !rating) {
+        if ((!batchCode && !batchId) || (!email && !req.enquiry?.enquiryId) || !rating) {
             return res.status(400).json({
                 success: false,
-                message: 'batchCode (query), email, and rating (body) are required'
+                message: 'batchCode (or batchId), email, and rating are required'
             });
         }
 
-        // 1. Find Batch by code
-        const batch = await Batch.findOne({ where: { code: batchCode } });
+        // 1. Find Batch by code or ID
+        const batch = batchId
+            ? await Batch.findByPk(batchId)
+            : await Batch.findOne({ where: { code: batchCode } });
         if (!batch) {
             return res.status(404).json({ success: false, message: 'Batch not found' });
         }
 
-        // 2. Find Student by email
-        const student = await Enquiry.findOne({
-            where: { email },
-            include: [
-                {
-                    model: Batch,
-                    as: 'batch', // Primary batch
-                    required: false
-                },
-                {
-                    model: Batch,
-                    as: 'enrolledBatches', // Batches via junction
-                    required: false,
-                    through: { attributes: [] }
-                }
-            ]
-        });
+        // 2. Find Student by enquiryId or email
+        const studentQuery = req.enquiry?.enquiryId
+            ? Enquiry.findByPk(req.enquiry.enquiryId, {
+                include: [
+                    { model: Batch, as: 'batch', required: false },
+                    { model: Batch, as: 'enrolledBatches', required: false, through: { attributes: [] } }
+                ]
+            })
+            : Enquiry.findOne({
+                where: { email },
+                include: [
+                    { model: Batch, as: 'batch', required: false },
+                    { model: Batch, as: 'enrolledBatches', required: false, through: { attributes: [] } }
+                ]
+            });
 
+        const student = await studentQuery;
         if (!student) {
             return res.status(404).json({ success: false, message: 'Student not found with this email' });
         }
@@ -56,8 +58,6 @@ exports.submitFeedback = async (req, res) => {
             });
         }
 
-        // 4. Create Feedback
-        // Note: Feedback model uses instructorId from the batch
         const instructorId = batch.instructorId || batch.createdBy;
         if (!instructorId) {
             return res.status(400).json({
@@ -71,7 +71,21 @@ exports.submitFeedback = async (req, res) => {
             batchId: batch.id,
             instructorId,
             rating: rating,
-            feedbackText: feedbackText ? [feedbackText] : [] // model expects array
+            direction: 'student_to_trainer',
+            feedbackText: feedbackText ? (Array.isArray(feedbackText) ? feedbackText : [feedbackText]) : []
+        });
+
+        await createNotification({
+            recipientType: 'user',
+            recipientId: instructorId,
+            actorType: 'enquiry',
+            actorId: student.id,
+            actorName: student.name,
+            batchId: batch.id,
+            type: 'feedback_received',
+            title: `New ${rating}★ feedback from ${student.name}`,
+            message: `${student.name} rated ${batch.name || batch.code} ${rating}/5${feedbackText ? `: "${feedbackText}"` : '.'}`,
+            metadata: { batchId: batch.id, feedbackId: feedback.id, rating, tab: 'feedback' },
         });
 
         res.status(201).json({
@@ -87,6 +101,67 @@ exports.submitFeedback = async (req, res) => {
             message: 'Internal server error',
             error: error.message
         });
+    }
+};
+
+/**
+ * Trainer writes feedback for a Student / Unpaid Intern
+ * POST /api/class-feedback/trainer
+ */
+exports.submitTrainerFeedback = async (req, res) => {
+    try {
+        const instructorId = req.user?.userId || req.user?.id;
+        const role = String(req.user?.role || '').toUpperCase();
+        if (!instructorId || !['INSTRUCTOR', 'ADMIN', 'COUNSELLOR'].includes(role)) {
+            return res.status(403).json({ success: false, message: 'Only trainers or staff can write student feedback' });
+        }
+
+        const { batchId, enquiryId, rating = 5, feedbackText } = req.body || {};
+        if (!batchId || !enquiryId || !feedbackText) {
+            return res.status(400).json({ success: false, message: 'batchId, enquiryId, and feedbackText are required' });
+        }
+
+        const [batch, student] = await Promise.all([Batch.findByPk(batchId), Enquiry.findByPk(enquiryId)]);
+        if (!batch) return res.status(404).json({ success: false, message: 'Batch not found' });
+        if (!student) return res.status(404).json({ success: false, message: 'Learner not found' });
+
+        const feedback = await Feedback.create({
+            enquiryId: student.id,
+            batchId: batch.id,
+            instructorId,
+            rating: Math.min(5, Math.max(1, Number(rating) || 5)),
+            direction: 'trainer_to_student',
+            feedbackText: Array.isArray(feedbackText) ? feedbackText : [String(feedbackText).trim()],
+        });
+
+        await createNotification({
+            recipientType: 'enquiry',
+            recipientId: student.id,
+            actorType: 'user',
+            actorId: instructorId,
+            actorName: req.user?.name || 'Trainer',
+            batchId: batch.id,
+            type: 'trainer_feedback',
+            title: `Trainer feedback from ${req.user?.name || 'Trainer'}`,
+            message: `${req.user?.name || 'Your trainer'} shared feedback for you in ${batch.name || batch.code}: "${String(feedbackText).trim()}"`,
+            metadata: { batchId: batch.id, feedbackId: feedback.id, rating: feedback.rating, tab: 'feedback' },
+        });
+
+        const withIncludes = await Feedback.findByPk(feedback.id, {
+            include: [
+                { model: Enquiry, as: 'enquiry', attributes: ['id', 'name', 'email', 'isUnpaidIntern'] },
+                { model: User, as: 'instructor', attributes: ['id', 'name', 'email'] },
+            ],
+        });
+
+        return res.status(201).json({
+            success: true,
+            message: 'Feedback sent to learner',
+            data: withIncludes,
+        });
+    } catch (error) {
+        console.error('Error in submitTrainerFeedback:', error);
+        return res.status(500).json({ success: false, message: error.message });
     }
 };
 
@@ -113,7 +188,7 @@ exports.getBatchFeedback = async (req, res) => {
                 {
                     model: Enquiry,
                     as: 'enquiry',
-                    attributes: ['id', 'name', 'email']
+                    attributes: ['id', 'name', 'email', 'isUnpaidIntern']
                 },
                 {
                     model: User,

@@ -37,6 +37,7 @@ db.StudentPlacementApplied = require('./studentPlacementApplied')(sequelize, Dat
 db.OTP = require('./otp')(sequelize, DataTypes);
 db.BillingPaymentHistory = require('./billingpaymenthistory')(sequelize, DataTypes);
 db.Doubt = require('./doubt')(sequelize, DataTypes);
+db.Notification = require('./notification')(sequelize, DataTypes);
 
 // ONE-TO-ONE: InstructorProfile belongs to its User account
 db.User.hasOne(db.Instructor, {
@@ -539,5 +540,9 @@ db.Doubt.belongsTo(db.User, { foreignKey: 'instructorId', as: 'instructor' });
 
 db.User.hasMany(db.Doubt, { foreignKey: 'answeredBy', as: 'answeredDoubts', onDelete: 'SET NULL' });
 db.Doubt.belongsTo(db.User, { foreignKey: 'answeredBy', as: 'responder' });
+
+// NOTIFICATIONS
+db.Batch.hasMany(db.Notification, { foreignKey: 'batchId', as: 'notifications', onDelete: 'SET NULL' });
+db.Notification.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
 
 module.exports = db;
