@@ -30,6 +30,11 @@ module.exports = (sequelize, DataTypes) => {
           max: 5,
         },
       },
+      direction: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+        defaultValue: 'student_to_trainer',
+      },
       createdAt: {
         type: DataTypes.DATE,
         allowNull: false,

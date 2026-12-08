@@ -80,7 +80,7 @@ async function fetchFeedForBatch(batch, enquiryId, typeFilter) {
         shouldFetch('assignment')
             ? Assignment.findAll({
                 where: { batchId, createdBy: instructorId },
-                attributes: ['id', 'title', 'description', 'assignmentFile', 'dueDate', 'createdDate', 'createdAt'],
+                attributes: ['id', 'title', 'description', 'deliverable', 'instructions', 'referenceFileName', 'taskType', 'assignmentFile', 'dueDate', 'createdDate', 'createdAt'],
                 include: [instructorInclude, subjectInclude],
                 order: [['createdDate', 'DESC']]
             })
@@ -90,7 +90,7 @@ async function fetchFeedForBatch(batch, enquiryId, typeFilter) {
         shouldFetch('material')
             ? Material.findAll({
                 where: { batchId, instructorId },
-                attributes: ['id', 'title', 'description', 'documentName', 'documentUrl', 'uploadedOn', 'createdAt'],
+                attributes: ['id', 'title', 'description', 'category', 'documentName', 'documentUrl', 'uploadedOn', 'createdAt'],
                 include: [instructorInclude, subjectInclude],
                 order: [['uploadedOn', 'DESC']]
             })
@@ -102,12 +102,13 @@ async function fetchFeedForBatch(batch, enquiryId, typeFilter) {
                 where: { batchId, instructorId, enquiryId },
                 attributes: [
                     'id', 'studentName', 'studentEmail',
+                    'topic', 'description',
                     'interviewDate', 'interviewTime', 'mode',
                     'interviewLink', 'documentUpload',
-                    'status', 'feedback', 'score', 'outOf', 'createdAt'
+                    'status', 'feedback', 'score', 'techScore', 'commScore', 'probScore', 'outOf', 'createdAt'
                 ],
                 include: [instructorInclude],
-                order: [['interviewDate', 'DESC']]
+                order: [['createdAt', 'DESC']]
             })
             : []
     ]);

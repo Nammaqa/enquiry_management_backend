@@ -130,6 +130,11 @@ module.exports = (sequelize, DataTypes) => {
                 type: DataTypes.BOOLEAN,
                 defaultValue: false,
             },
+            isUnpaidIntern: {
+                type: DataTypes.BOOLEAN,
+                allowNull: false,
+                defaultValue: false,
+            },
             targetedFees: {
                 type: DataTypes.JSON,
                 allowNull: true,

@@ -7,27 +7,41 @@ const { Formidable } = require('formidable');
 const fs = require('fs').promises;
 const path = require('path');
 const { uploadImage, uploadDocument } = require('../utils/cloudinary');
+const { notifyBatchStudents } = require('../utils/notify');
 
 // Create Assignment by Instructor for their associated batch
 exports.createInstructorAssignment = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 10 * 1024 * 1024, keepExtensions: true });
-
   try {
-    const [fields, files] = await form.parse(req);
-    const batchId = fields.batchId ? fields.batchId[0] : (fields.courseId ? fields.courseId[0] : null);
-    const title = fields.title ? fields.title[0] : null;
-    const description = fields.description ? fields.description[0] : null;
-    const dueDate = fields.dueDate ? fields.dueDate[0] : null;
-    const instructorId = req.user.userId; // from token
+    let fields = {};
+    let files = {};
+    const contentType = req.headers['content-type'] || '';
 
-    if (!batchId || !title || !dueDate) {
+    if (contentType.includes('multipart/form-data')) {
+      const form = new Formidable({ multiples: false, maxFileSize: 10 * 1024 * 1024, keepExtensions: true });
+      [fields, files] = await form.parse(req);
+    } else {
+      fields = req.body || {};
+    }
+
+    const pick = (v) => (Array.isArray(v) ? v[0] : v);
+    const batchId = pick(fields.batchId) || pick(fields.courseId) || null;
+    const title = pick(fields.title) || null;
+    const description = pick(fields.description) || null;
+    const deliverable = pick(fields.deliverable) || null;
+    const instructions = pick(fields.instructions) || null;
+    const taskType = pick(fields.taskType) || 'assignment';
+    const dueDate = pick(fields.dueDate) || new Date().toISOString().slice(0, 10);
+    const instructorId = req.user.userId || req.user.id; // from token
+    const userRole = String(req.user.role || '').toUpperCase();
+
+    if (!batchId || !title) {
       return res.status(400).json({
         success: false,
-        message: 'batchId (or courseId), title, and dueDate are required',
+        message: 'batchId and title are required',
       });
     }
 
-    // Get batch and verify instructor is assigned to it
+    // Get batch and verify instructor is assigned to it (or admin/counsellor)
     const batch = await Batch.findByPk(batchId, {
       include: [
         {
@@ -41,9 +55,7 @@ exports.createInstructorAssignment = async (req, res) => {
     if (!batch) {
       return res.status(404).json({ success: false, message: 'Batch not found' });
     }
-    console.log('Batch found for assignment creation:', batch.instructorId, 'Instructor ID from token:', instructorId);
-    // Instructor must be the assigned instructor for this batch
-    if (batch.instructorId !== instructorId) {
+    if (userRole === 'INSTRUCTOR' && Number(batch.instructorId) !== Number(instructorId)) {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You are not the assigned instructor for this batch.',
@@ -57,27 +69,17 @@ exports.createInstructorAssignment = async (req, res) => {
       });
     }
 
-    // Check if assignment with same title already exists for this batch
-    const existingAssignment = await Assignment.findOne({
-      where: { title, batchId },
-    });
-
-    if (existingAssignment) {
-      return res.status(409).json({
-        success: false,
-        message: 'An assignment with this title already exists for this batch.',
-        data: existingAssignment,
-      });
-    }
-
-    let assignmentFile = null;
+    let assignmentFile = pick(fields.assignmentFile) || null;
+    let referenceFileName = pick(fields.referenceFileName) || null;
 
     // Handle file upload if provided
-    if (files.assignmentFile && files.assignmentFile[0]) {
-      const file = files.assignmentFile[0];
+    const uploadedFile = files.assignmentFile ? (Array.isArray(files.assignmentFile) ? files.assignmentFile[0] : files.assignmentFile) : null;
+    if (uploadedFile) {
+      const file = uploadedFile;
       const fileBuffer = await fs.readFile(file.filepath);
       const ext = path.extname(file.originalFilename || file.newFilename || '');
       const uniqueName = `assignment-${batchId}-${Date.now()}${ext}`;
+      referenceFileName = file.originalFilename || file.newFilename || referenceFileName;
 
       try {
         const uploadResult = await uploadDocument(fileBuffer, uniqueName);
@@ -94,13 +96,28 @@ exports.createInstructorAssignment = async (req, res) => {
     }
 
     const assignment = await Assignment.create({
-      title,
-      description: description || null,
+      title: String(title).trim(),
+      description: description || instructions || (deliverable ? `Deliverable: ${deliverable}` : null),
+      deliverable: deliverable || null,
+      instructions: instructions || description || null,
+      referenceFileName,
+      taskType,
       dueDate,
-      batchId,
+      batchId: batch.id,
       subjectId: batch.subjectId,
       createdBy: instructorId,
       assignmentFile,
+    });
+
+    await notifyBatchStudents({
+      batchId: batch.id,
+      actorType: 'user',
+      actorId: instructorId,
+      actorName: req.user?.name || 'Trainer',
+      type: 'assignment_created',
+      title: `New ${taskType === 'task' ? 'task' : 'assignment'}: ${assignment.title}`,
+      message: `${req.user?.name || 'Your trainer'} posted "${assignment.title}" in ${batch.name || batch.code}.`,
+      metadata: { batchId: batch.id, batchCode: batch.code, assignmentId: assignment.id, tab: 'assign' },
     });
 
     console.log('Instructor assignment created:', assignment?.dataValues);

@@ -45,6 +45,18 @@ app.use((req, res, next) => {
   next();
 });
 
+// Ensure My Batch & Notification schema exists (idempotent, runs once per cold start)
+app.use(async (req, res, next) => {
+  try {
+    const { sequelize } = require('./models');
+    const { ensureBatchPortalSchema } = require('./utils/ensureSchema');
+    await ensureBatchPortalSchema(sequelize);
+  } catch (err) {
+    console.warn('Schema ensure skipped:', err.message);
+  }
+  next();
+});
+
 
 // Diagnostic route
 app.patch('/api/test-patch', (req, res) => {
@@ -133,6 +145,8 @@ const routes = [
   ['job-posts', require('./routes/jobPost.routes')],
   ['user-placement', require('./routes/userplacementdetails.routes')],
   ['doubts', require('./routes/doubt.routes')],
+  ['my-batches', require('./routes/myBatch.routes')],
+  ['notifications', require('./routes/notification.routes')],
 ];
 
 routes.forEach(([path, router]) => {

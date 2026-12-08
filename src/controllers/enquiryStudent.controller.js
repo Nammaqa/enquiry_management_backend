@@ -308,12 +308,18 @@ exports.enquiryStudentLogin = async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials' });
     }
 
-    // Generate JWT token for enquiry student
+    const isUnpaidIntern = Boolean(enquiry.isUnpaidIntern);
+    const learnerType = isUnpaidIntern ? 'unpaid-intern' : 'student';
+    const portalRole = isUnpaidIntern ? 'intern' : 'student';
+
+    // Generate JWT token for enquiry student / unpaid intern
     const token = await signToken({
       enquiryId: enquiry.id,
       name: enquiry.name,
       email: enquiry.email,
-      role: 'student'
+      role: portalRole,
+      isUnpaidIntern,
+      learnerType,
     });
 
     return res.status(200).json({
@@ -323,6 +329,9 @@ exports.enquiryStudentLogin = async (req, res) => {
       name: enquiry.name,
       email: enquiry.email,
       enquiryId: enquiry.id,
+      role: portalRole,
+      isUnpaidIntern,
+      learnerType,
       candidateStatus: enquiry.candidateStatus,
       batchId: enquiry.batchId,
       subjectIds: enquiry.subjectIds || [],
@@ -347,13 +356,14 @@ exports.validateToken = async (req, res) => {
     }
 
     const student = await Enquiry.findByPk(enquiry.enquiryId, {
-      attributes: ['id', 'name', 'email', 'candidateStatus', 'batchId', 'subjectIds'],
+      attributes: ['id', 'name', 'email', 'candidateStatus', 'batchId', 'subjectIds', 'isUnpaidIntern'],
     });
 
     if (!student) {
       return res.status(401).json({ message: 'Student account not found' });
     }
 
+    const isUnpaidIntern = Boolean(student.isUnpaidIntern);
     return res.status(200).json({
       success: true,
       message: 'Token is valid',
@@ -361,7 +371,9 @@ exports.validateToken = async (req, res) => {
         enquiryId: student.id,
         name: student.name,
         email: student.email,
-        role: enquiry.role,
+        role: isUnpaidIntern ? 'intern' : 'student',
+        isUnpaidIntern,
+        learnerType: isUnpaidIntern ? 'unpaid-intern' : 'student',
         candidateStatus: student.candidateStatus,
         batchId: student.batchId,
         subjectIds: student.subjectIds || [],

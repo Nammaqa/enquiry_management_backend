@@ -9,6 +9,8 @@ router.post('/student-book', enquiryAuth, mockInterviewController.studentBookMoc
 
 // POST: Schedule a mock interview for a batch student
 router.post('/schedule', auth, mockInterviewController.scheduleMockInterview);
+router.post('/schedule-bulk', auth, mockInterviewController.scheduleBulkMockInterviews);
+router.post('/rating', auth, mockInterviewController.createMockRating);
 
 // GET: Get all mock interviews for a specific batch
 router.get('/batch/:batchId', auth, mockInterviewController.getBatchMockInterviews);

@@ -33,17 +33,26 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING,
         allowNull: false,
       },
+      topic: {
+        type: DataTypes.STRING(255),
+        allowNull: true,
+      },
+      description: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+      },
       interviewDate: {
         type: DataTypes.DATE,
-        allowNull: false,
+        allowNull: true,
       },
       interviewTime: {
         type: DataTypes.TIME,
-        allowNull: false,
+        allowNull: true,
       },
       mode: {
         type: DataTypes.ENUM('online', 'offline'),
         allowNull: false,
+        defaultValue: 'online',
       },
       interviewLink: {
         type: DataTypes.STRING,
@@ -54,7 +63,7 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: true,
       },
       status: {
-        type: DataTypes.ENUM('scheduled', 'attended', 'not-attended', 'cancelled'),
+        type: DataTypes.ENUM('requested', 'scheduled', 'attended', 'not-attended', 'cancelled'),
         defaultValue: 'scheduled',
         allowNull: false,
       },
@@ -63,12 +72,24 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: true,
       },
       score: {
-        type: DataTypes.INTEGER,
+        type: DataTypes.FLOAT,
         allowNull: true,
         validate: {
           min: 0,
           max: 10,
         },
+      },
+      techScore: {
+        type: DataTypes.FLOAT,
+        allowNull: true,
+      },
+      commScore: {
+        type: DataTypes.FLOAT,
+        allowNull: true,
+      },
+      probScore: {
+        type: DataTypes.FLOAT,
+        allowNull: true,
       },
       outOf: {
         type: DataTypes.INTEGER,

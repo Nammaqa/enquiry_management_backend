@@ -95,12 +95,22 @@ exports.getStudentBatches = async (req, res) => {
             });
         }
 
-        const allBatches = Array.from(batchMap.values());
+        const allBatches = Array.from(batchMap.values()).map(b => {
+            const obj = b.toJSON ? b.toJSON() : { ...b };
+            const st = String(obj.status || '').toLowerCase().trim();
+            obj.batchGroup = (st === 'completed' || st === 'closed') ? 'completed' : 'active';
+            return obj;
+        });
 
         res.status(200).json({
             success: true,
+            isUnpaidIntern: Boolean(student.isUnpaidIntern),
+            learnerType: student.isUnpaidIntern ? 'unpaid-intern' : 'student',
+            role: student.isUnpaidIntern ? 'intern' : 'student',
             count: allBatches.length,
             data: allBatches,
+            activeBatches: allBatches.filter(b => b.batchGroup === 'active'),
+            completedBatches: allBatches.filter(b => b.batchGroup === 'completed'),
             enrollment: {
                 package: student.package || null,
                 individualSubjects,

@@ -7,18 +7,37 @@ const { Formidable } = require('formidable');
 const fs = require('fs').promises;
 const path = require('path');
 const { uploadImage, uploadDocument } = require('../utils/cloudinary');
+const { notifyBatchStudents } = require('../utils/notify');
 
-// Create Material by Instructor for their associated batch
+// Create Material by Instructor for their associated batch (recordings, slides/notes, code/files)
 exports.createInstructorMaterial = async (req, res) => {
-  const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
-
   try {
-    const [fields, files] = await form.parse(req);
-    const batchId = fields.batchId ? fields.batchId[0] : (fields.courseId ? fields.courseId[0] : null);
-    // Title is optional, if not provided we'll use the filename later
-    let title = fields.title ? fields.title[0] : null;
-    const description = fields.description ? fields.description[0] : null;
-    const instructorId = req.user.userId; // from token
+    let fields = {};
+    let files = {};
+    const contentType = req.headers['content-type'] || '';
+
+    if (contentType.includes('multipart/form-data')) {
+      const form = new Formidable({ multiples: false, maxFileSize: 50 * 1024 * 1024, keepExtensions: true });
+      [fields, files] = await form.parse(req);
+    } else {
+      fields = req.body || {};
+    }
+
+    const pick = (v) => (Array.isArray(v) ? v[0] : v);
+    const batchId = pick(fields.batchId) || pick(fields.courseId) || null;
+    let title = pick(fields.title) || null;
+    const description = pick(fields.description) || null;
+    const rawCategory = String(pick(fields.category) || pick(fields.materialType) || 'slides').toLowerCase();
+    const category = ['recordings', 'slides', 'code'].includes(rawCategory)
+      ? rawCategory
+      : rawCategory.includes('record') || rawCategory.includes('video')
+      ? 'recordings'
+      : rawCategory.includes('code') || rawCategory.includes('file')
+      ? 'code'
+      : 'slides';
+    const externalUrl = pick(fields.documentUrl) || pick(fields.url) || null;
+    const instructorId = req.user.userId || req.user.id;
+    const userRole = String(req.user.role || '').toUpperCase();
 
     if (!batchId) {
       return res.status(400).json({
@@ -27,17 +46,18 @@ exports.createInstructorMaterial = async (req, res) => {
       });
     }
 
-    // Check for file in 'file' (from frontend) or 'document' (legacy/postman)
-    const uploadedFile = files.file ? files.file[0] : (files.document ? files.document[0] : null);
+    const uploadedFile = files.file
+      ? (Array.isArray(files.file) ? files.file[0] : files.file)
+      : (files.document ? (Array.isArray(files.document) ? files.document[0] : files.document) : null);
 
-    if (!uploadedFile) {
+    if (!uploadedFile && !externalUrl) {
       return res.status(400).json({
         success: false,
-        message: 'File is required',
+        message: 'A file upload or documentUrl link is required',
       });
     }
 
-    // Get batch and verify instructor is assigned to it
+    // Get batch and verify instructor is assigned to it (or admin/counsellor)
     const batch = await Batch.findByPk(batchId, {
       include: [
         {
@@ -52,8 +72,7 @@ exports.createInstructorMaterial = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Batch not found' });
     }
 
-    // Instructor must be the assigned instructor for this batch
-    if (batch.instructorId !== instructorId) {
+    if (userRole === 'INSTRUCTOR' && Number(batch.instructorId) !== Number(instructorId)) {
       return res.status(403).json({
         success: false,
         message: 'Access denied. You are not the assigned instructor for this batch.',
@@ -67,43 +86,60 @@ exports.createInstructorMaterial = async (req, res) => {
       });
     }
 
-    let documentUrl = null;
-    let documentName = null;
+    let documentUrl = externalUrl ? String(externalUrl).trim() : null;
+    let documentName = pick(fields.documentName) || title || null;
 
-    // Handle file upload
-    const file = uploadedFile;
-    const fileBuffer = await fs.readFile(file.filepath);
-    const ext = path.extname(file.originalFilename || file.newFilename || '');
-    const uniqueName = `material-${batchId}-${Date.now()}${ext}`;
+    if (uploadedFile) {
+      const file = uploadedFile;
+      const fileBuffer = await fs.readFile(file.filepath);
+      const ext = path.extname(file.originalFilename || file.newFilename || '');
+      const uniqueName = `material-${batchId}-${Date.now()}${ext}`;
 
-    // If title is missing, use the original filename
-    if (!title) {
-      title = file.originalFilename || file.newFilename || 'Untitled Material';
+      if (!title) {
+        title = file.originalFilename || file.newFilename || 'Untitled Material';
+      }
+
+      try {
+        const uploadResult = await uploadDocument(fileBuffer, uniqueName);
+        documentUrl = uploadResult.secure_url;
+        documentName = file.originalFilename || file.newFilename;
+      } catch (uploadError) {
+        console.error('Cloudinary upload error:', uploadError);
+        return res.status(400).json({
+          message: 'Failed to upload material document',
+          error: uploadError.message,
+        });
+      } finally {
+        await fs.unlink(file.filepath).catch(() => { });
+      }
     }
 
-    try {
-      const uploadResult = await uploadDocument(fileBuffer, uniqueName);
-      documentUrl = uploadResult.secure_url;
-      documentName = file.originalFilename || file.newFilename;
-    } catch (uploadError) {
-      console.error('Cloudinary upload error:', uploadError);
-      return res.status(400).json({
-        message: 'Failed to upload material document',
-        error: uploadError.message,
-      });
-    } finally {
-      await fs.unlink(file.filepath).catch(() => { });
+    if (!title) {
+      title = documentName || 'Study Material';
     }
 
     const material = await Material.create({
       title,
       description: description || null,
-      batchId,
+      category,
+      batchId: batch.id,
       subjectId: batch.subjectId,
       instructorId,
-      documentUrl,
-      documentName,
+      documentUrl: documentUrl || '',
+      documentName: documentName || title,
       uploadedOn: new Date(),
+    });
+
+    const catLabel = category === 'recordings' ? 'Recording' : category === 'code' ? 'Code & Files' : 'Slides & Notes';
+    await notifyBatchStudents({
+      batchId: batch.id,
+      actorType: 'user',
+      actorId: instructorId,
+      actorName: req.user?.name || 'Trainer',
+      type: 'material_uploaded',
+      title: `New ${catLabel}: ${material.title}`,
+      message: `${req.user?.name || 'Your trainer'} uploaded "${material.title}" under ${catLabel} in ${batch.name || batch.code}.`,
+      metadata: { batchId: batch.id, batchCode: batch.code, materialId: material.id, category, tab: 'resources' },
     });
 
     console.log('Instructor material created:', material?.dataValues);

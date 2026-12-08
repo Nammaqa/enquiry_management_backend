@@ -10,6 +10,11 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.TEXT,
         allowNull: true,
       },
+      category: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+        defaultValue: 'slides',
+      },
       subjectId: {
         type: DataTypes.INTEGER,
         allowNull: false,
@@ -27,7 +32,7 @@ module.exports = (sequelize, DataTypes) => {
       },
       documentUrl: {
         type: DataTypes.STRING,
-        allowNull: false,
+        allowNull: true,
       },
       documentName: {
         type: DataTypes.STRING,

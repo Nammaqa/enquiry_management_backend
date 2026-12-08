@@ -10,6 +10,23 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.TEXT,
         allowNull: true,
       },
+      deliverable: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      instructions: {
+        type: DataTypes.TEXT,
+        allowNull: true,
+      },
+      referenceFileName: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      taskType: {
+        type: DataTypes.STRING(32),
+        allowNull: true,
+        defaultValue: 'assignment',
+      },
       assignmentFile: {
         type: DataTypes.STRING,
         allowNull: true,

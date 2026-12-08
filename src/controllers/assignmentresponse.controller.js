@@ -1,5 +1,6 @@
 const db = require('../models');
 const { uploadImage, uploadDocument } = require('../utils/cloudinary');
+const { createNotification } = require('../utils/notify');
 const { Formidable } = require('formidable');
 const fs = require('fs');
 const path = require('path');
@@ -119,6 +120,21 @@ exports.createAssignmentResponse = async (req, res) => {
       status: 'submitted',
       submittedOn: new Date(),
     });
+
+    if (batch.instructorId) {
+      await createNotification({
+        recipientType: 'user',
+        recipientId: batch.instructorId,
+        actorType: 'enquiry',
+        actorId: enquiryId,
+        actorName: enquiry.name,
+        batchId: batch.id,
+        type: 'assignment_submitted',
+        title: `Assignment submitted — ${assignment.title}`,
+        message: `${enquiry.name} (${enquiry.isUnpaidIntern ? 'Unpaid Intern' : 'Student'}) submitted "${assignment.title}" in ${batch.name || batch.code}.`,
+        metadata: { batchId: batch.id, assignmentId: assignment.id, responseId: response.id, tab: 'assign' },
+      });
+    }
 
     res.status(201).json({
       success: true,
@@ -397,7 +413,9 @@ exports.reviewAssignmentResponse = async (req, res) => {
       instructorComments,
       comments,
       feedback,
-      reviewNotes
+      reviewNotes,
+      score,
+      rubricScores,
     } = req.body || {};
 
     const reviewerId = req.user?.userId || req.user?.id;
@@ -452,8 +470,28 @@ exports.reviewAssignmentResponse = async (req, res) => {
     if (commentText !== undefined) {
       updateData.instructorComments = commentText;
     }
+    if (score !== undefined && score !== null && score !== '') {
+      const numericScore = Number(score);
+      if (!Number.isNaN(numericScore)) updateData.score = numericScore;
+    }
+    if (rubricScores !== undefined) {
+      updateData.rubricScores = rubricScores;
+    }
 
     await response.update(updateData);
+
+    await createNotification({
+      recipientType: 'enquiry',
+      recipientId: response.enquiryId,
+      actorType: 'user',
+      actorId: reviewerId,
+      actorName: req.user?.name || 'Trainer',
+      batchId: response.batchId,
+      type: 'assignment_graded',
+      title: `Assignment graded — ${response.assignment?.title || 'Assignment'}`,
+      message: `${req.user?.name || 'Your trainer'} reviewed "${response.assignment?.title || 'your assignment'}"${updateData.score !== undefined ? ` (${updateData.score}/5)` : ''}${commentText ? `: "${commentText}"` : '.'}`,
+      metadata: { batchId: response.batchId, assignmentId: response.assignmentId, responseId: response.id, score: updateData.score ?? null, tab: 'assign' },
+    });
 
     const updatedResponse = await AssignmentResponse.findByPk(id, {
       include: [
