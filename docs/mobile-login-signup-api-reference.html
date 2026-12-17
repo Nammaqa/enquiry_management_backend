@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mobile App Login and Signup API Reference</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17212b;
+      --muted: #526170;
+      --line: #d7dee5;
+      --paper: #fff;
+      --wash: #f2f6f7;
+      --green: #0c7258;
+      --green-wash: #e8f4ef;
+      --blue: #205b79;
+      --blue-wash: #edf4f7;
+      --amber: #80530b;
+      --amber-wash: #fff5df;
+      --code: #15202a;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--wash); color: var(--ink); font: 10.5pt/1.48 "Segoe UI", Arial, sans-serif; }
+    main { width: min(900px, calc(100% - 40px)); margin: 28px auto; padding: 48px 56px 54px; background: var(--paper); box-shadow: 0 10px 34px rgba(23,33,43,.09); }
+    .eyebrow { color: var(--green); font-size: 9pt; font-weight: 700; text-transform: uppercase; }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { margin: 8px 0; font-size: 28pt; max-width: 700px; }
+    h2 { margin: 32px 0 12px; padding-bottom: 7px; border-bottom: 1px solid var(--line); font-size: 17pt; }
+    h3 { margin: 18px 0 7px; font-size: 12pt; }
+    p { margin: 7px 0 10px; }
+    .subtitle { max-width: 680px; color: var(--muted); font-size: 12pt; }
+    .meta { margin-top: 20px; color: var(--muted); font-size: 9pt; }
+    .intro { margin: 22px 0; padding: 14px 16px; border-left: 4px solid var(--green); background: var(--green-wash); }
+    .route { margin: 16px 0 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 5px; break-inside: avoid; }
+    .route-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 8px; }
+    .method { display: inline-block; min-width: 54px; padding: 3px 7px; border-radius: 3px; background: var(--green); color: #fff; font-size: 8.5pt; font-weight: 700; text-align: center; }
+    .method.get { background: var(--blue); }
+    .method.patch { background: var(--amber); }
+    .path { font-weight: 700; overflow-wrap: anywhere; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    pre { margin: 9px 0; padding: 12px 14px; border-radius: 4px; background: var(--code); color: #f1f5f7; font-size: 8.5pt; line-height: 1.43; white-space: pre-wrap; overflow-wrap: anywhere; }
+    table { width: 100%; margin: 10px 0 15px; border-collapse: collapse; font-size: 9.5pt; }
+    th, td { padding: 7px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { background: var(--blue-wash); }
+    .note { margin: 12px 0; padding: 11px 13px; border-left: 3px solid #c58a1c; background: var(--amber-wash); }
+    .muted { color: var(--muted); }
+    .small { font-size: 9pt; }
+    .flow { margin: 10px 0; padding: 12px 14px; background: var(--blue-wash); border: 1px solid var(--line); }
+    ul { margin: 6px 0 12px; padding-left: 20px; }
+    li { margin: 4px 0; }
+    .footer { margin-top: 32px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 8.5pt; }
+    @media (max-width: 640px) { main { width: 100%; margin: 0; padding: 28px 20px; box-shadow: none; } h1 { font-size: 23pt; } }
+    @page { size: A4; margin: 15mm 14mm 16mm; }
+    @media print { body { background: #fff; font-size: 9.5pt; } main { width: auto; margin: 0; padding: 0; box-shadow: none; } h2 { break-after: avoid; } .route { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">NammaQA | Mobile API</div>
+  <h1>Login and Signup API Reference</h1>
+  <p class="subtitle">Mobile student account creation, email/SMS verification, password login, and OTP login.</p>
+  <p class="meta">Prepared from backend routes and controller behavior | 17 December 2026</p>
+
+  <div class="intro"><strong>Primary base path</strong><br>Use <code>{BASE_URL}/api/mobile/auth</code>. The backend also mounts the same routes under <code>{BASE_URL}/api/v1/mobile/auth</code>. Examples use JSON request bodies and the primary <code>/api</code> prefix.</div>
+
+  <h2>Signup</h2>
+  <div class="flow"><strong>Recommended simple flow</strong><br>Call <code>POST /signup</code> → receive OTP → call <code>POST /verify-otp</code> → save the returned JWT.</div>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/signup</span></div>
+    <p>Creates (or reuses, when the phone matches) a student enquiry account and sends a signup OTP to email and phone. Required fields are <code>fullName</code>, <code>phone_number</code>, <code>email</code>, and <code>password</code>. Optional: <code>username</code>.</p>
+    <pre>POST {BASE_URL}/api/mobile/auth/signup
+Content-Type: application/json
+
+{
+  "fullName": "Jordan Student",
+  "phone_number": "9876543210",
+  "email": "jordan@example.com",
+  "password": "StudentPass123",
+  "username": "jordan"
+}</pre>
+    <p>Password must be at least 6 characters. Email format is validated. Username is trimmed, lowercased, and an initial <code>@</code> is removed.</p>
+    <p><strong>HTTP 200:</strong> OTP sent response includes <code>message</code>, <code>deliveredTo</code>, <code>student</code>, <code>enquiryId</code>, <code>reference_id</code>, <code>expiresIn</code> (10 minutes), and the next verification path.</p>
+    <p><strong>Already pre-verified:</strong> if a valid verified signup OTP exists from the last 30 minutes, signup returns HTTP 200 with a <code>token</code>, <code>enquiryId</code>, student details, and <code>verified: true</code>, so a separate verify call is not needed.</p>
+  </div>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/verify-otp</span><span class="muted small">Signup verification</span></div>
+    <p>Verifies the code sent by signup. Send <code>otp_code</code> and at least one of <code>student_id</code>, <code>phone_number</code>, or <code>email</code>. Use the <code>enquiryId</code> from signup as <code>student_id</code>.</p>
+    <pre>POST {BASE_URL}/api/mobile/auth/verify-otp
+Content-Type: application/json
+
+{
+  "student_id": 123,
+  "otp_code": "123456"
+}</pre>
+    <p>HTTP 200 for a signup account includes <code>message</code>, <code>token</code>, <code>student</code>, and <code>enquiryId</code>. The student record is marked signup-verified. Save the token securely for authenticated app requests.</p>
+    <div class="note">If the OTP was verified before the account was created, the verification response returns <code>verified: true</code> but no token. Continue by calling <code>/signup</code> with the matching phone/email and account details; that request can return the token.</div>
+  </div>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/resend-signup-otp</span></div>
+    <p>Resends signup verification. Requires at least one of <code>student_id</code>, <code>phone_number</code>, or <code>email</code>. Response includes <code>deliveredTo</code>, <code>data</code>, and a 10-minute expiry.</p>
+    <pre>{
+  "student_id": 123,
+  "email": "jordan@example.com",
+  "phone_number": "9876543210"
+}</pre>
+  </div>
+
+  <h2>Optional pre-registration verification</h2>
+  <p>The app may verify contact details before submitting account details. This is optional; the direct signup flow above sends its own OTP.</p>
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/send-otp</span></div>
+    <p>Starts pre-registration verification using a phone, email, or both. Accepted phone fields include <code>phone_number</code>, <code>phone</code>, and <code>mobile</code>; optional name fields are <code>fullName</code> or <code>name</code>. A successful response includes <code>deliveredTo</code>, <code>reference_id</code>, and <code>expiresIn</code>.</p>
+    <pre>{
+  "fullName": "Jordan Student",
+  "phone_number": "9876543210",
+  "email": "jordan@example.com"
+}</pre>
+    <p>Then call <code>/verify-otp</code> with the same phone/email and the <code>otp_code</code>. After pre-registration verification succeeds, call <code>/signup</code> using the same contact details.</p>
+  </div>
+
+  <h2>Login</h2>
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/login</span></div>
+    <p>The same endpoint supports password login and OTP login. Provide either <code>phone_number</code> or <code>email</code>; do not send password and OTP together.</p>
+    <h3>Password login</h3>
+    <pre>{
+  "phone_number": "9876543210",
+  "password": "StudentPass123"
+}</pre>
+    <p>Email/password also works by sending <code>email</code> and <code>password</code>. Successful student login returns <code>message</code>, <code>token</code>, <code>student</code>, <code>enquiryId</code>, <code>candidateStatus</code>, <code>batchId</code>, and <code>classroomEligible</code>.</p>
+    <h3>OTP login</h3>
+    <p>First request a login OTP using <code>/send-login-otp</code>, then submit the code to <code>/login</code>.</p>
+    <pre>POST {BASE_URL}/api/mobile/auth/send-login-otp
+Content-Type: application/json
+
+{
+  "phone_number": "9876543210"
+}
+
+POST {BASE_URL}/api/mobile/auth/login
+Content-Type: application/json
+
+{
+  "phone_number": "9876543210",
+  "otp_code": "123456"
+}</pre>
+    <p>Use <code>email</code> instead of <code>phone_number</code> when appropriate. The send response lists delivered channels and the 10-minute expiry. Successful OTP login returns a token and student details; the OTP is consumed.</p>
+  </div>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/resend-login-otp</span></div>
+    <p>Uses the same behavior and request body as <code>/send-login-otp</code>. Provide <code>phone_number</code> or <code>email</code>.</p>
+  </div>
+
+  <h2>Token and response handling</h2>
+  <p>After successful student signup verification or login, store the returned JWT securely. Send it on protected APIs using:</p>
+  <pre>Authorization: Bearer &lt;token&gt;</pre>
+  <p>Student JWTs contain <code>enquiryId</code>. The mobile login endpoint can also authenticate staff accounts, whose token instead contains <code>userId</code> and a staff <code>role</code>. Do not treat a staff token as a student login.</p>
+
+  <h2>Common HTTP results</h2>
+  <table>
+    <thead><tr><th>HTTP</th><th>Typical meaning</th><th>Client handling</th></tr></thead>
+    <tbody>
+      <tr><td>200</td><td>OTP sent, OTP verified, signup completed with pre-verified OTP, or login successful.</td><td>Continue the indicated flow and persist a returned token securely.</td></tr>
+      <tr><td>400</td><td>Missing required fields, invalid email, password shorter than 6 characters, or malformed verification request.</td><td>Show the returned <code>message</code> and correct input.</td></tr>
+      <tr><td>401</td><td>Invalid credentials, invalid/expired OTP, or invalid OTP identifier.</td><td>Ask for corrected credentials or request a new OTP.</td></tr>
+      <tr><td>403</td><td>Account not signup-verified and not eligible for the enrolled learner exception.</td><td>Complete signup verification before login.</td></tr>
+      <tr><td>404</td><td>Account not found for login OTP request.</td><td>Check the phone/email or start signup.</td></tr>
+      <tr><td>409</td><td>Contact is already registered while requesting a signup OTP.</td><td>Direct the user to login.</td></tr>
+      <tr><td>500</td><td>Unexpected error, or both OTP delivery channels failed.</td><td>Show a generic retry message; do not expose internal error details to users.</td></tr>
+    </tbody>
+  </table>
+  <div class="note"><strong>OTP security:</strong> never log, hard-code, or display OTP values in app logs. OTPs expire after 10 minutes. Handle the API response message without exposing its internal <code>error</code> detail to end users.</div>
+
+  <h2>Route aliases</h2>
+  <p>All mobile auth routes are mounted under both <code>/api/mobile/auth</code> and <code>/api/v1/mobile/auth</code>. Several OTP routes also have aliases; the canonical paths are <code>/send-otp</code>, <code>/verify-otp</code>, <code>/resend-signup-otp</code>, <code>/send-login-otp</code>, and <code>/resend-login-otp</code>. Prefer the canonical names consistently.</p>
+  <div class="footer">Source of truth: <code>src/routes/mobile/auth.routes.js</code>, <code>src/controllers/mobile/auth.controller.js</code>, and <code>src/app.js</code>.</div>
+</main>
+</body>
+</html>

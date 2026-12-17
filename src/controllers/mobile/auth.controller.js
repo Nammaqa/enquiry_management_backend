@@ -2,6 +2,7 @@ const { Enquiry, User, OTP } = require('../../models');
 const { Op } = require('sequelize');
 const { hashPassword, comparePassword } = require('../../utils/password');
 const { signToken } = require('../../config/jwt');
+const { setAuthCookie } = require('../../utils/authCookie');
 const { generateOTP, sendOTPViaSMS } = require('../../utils/otp');
 const { sendOTPViaEmail } = require('../../utils/mailer');
 
@@ -850,11 +851,18 @@ exports.login = async (req, res) => {
         });
       }
 
-      // Check if signup was verified
+      // Mark verified for enrolled students/unpaid interns completing OTP login
+      const isEnrolledLearner =
+        ['class', 'class qualified'].includes(String(student.candidateStatus || '').toLowerCase()) ||
+        Boolean(student.isUnpaidIntern);
       if (!student.isSignupVerified) {
-        return res.status(403).json({
-          message: 'Account not verified. Please complete OTP verification during signup.',
-        });
+        if (!isEnrolledLearner) {
+          return res.status(403).json({
+            message: 'Account not verified. Please complete OTP verification during signup.',
+          });
+        }
+        student.isSignupVerified = true;
+        await student.save().catch(() => {});
       }
 
       const isValid = await comparePassword(password, student.password);
@@ -963,21 +971,33 @@ exports.login = async (req, res) => {
         });
       }
 
-      // Check if signup was verified
+      // Mark verified for enrolled students/unpaid interns completing OTP login
+      const isEnrolledLearner =
+        ['class', 'class qualified'].includes(String(student.candidateStatus || '').toLowerCase()) ||
+        Boolean(student.isUnpaidIntern);
       if (!student.isSignupVerified) {
-        return res.status(403).json({
-          message: 'Account not verified. Please complete OTP verification during signup.',
-        });
+        if (!isEnrolledLearner) {
+          return res.status(403).json({
+            message: 'Account not verified. Please complete OTP verification during signup.',
+          });
+        }
+        student.isSignupVerified = true;
+        await student.save().catch(() => {});
       }
 
       // Generate token
+      const isUnpaidIntern = Boolean(student.isUnpaidIntern);
       const token = await signToken({
         enquiryId: student.id,
         name: student.name,
         email: student.email,
         phone_number: student.phone,
-        role: 'student',
+        role: isUnpaidIntern ? 'intern' : 'student',
+        isUnpaidIntern,
+        learnerType: isUnpaidIntern ? 'unpaid-intern' : 'student',
       });
+
+      setAuthCookie(res, token);
 
       return res.json({
         message: 'Login successful',
