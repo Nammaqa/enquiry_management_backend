@@ -1,4 +1,5 @@
 const { verifyToken } = require('../config/jwt');
+const { extractRequestToken } = require('../utils/authCookie');
 
 /**
  * Middleware to verify enquiry student JWT token
@@ -6,7 +7,7 @@ const { verifyToken } = require('../config/jwt');
  */
 const enquiryAuth = async (req, res, next) => {
   try {
-    const token = req.headers.authorization?.split(' ')[1];
+    const token = extractRequestToken(req);
 
     if (!token) {
       return res.status(401).json({ message: 'No token provided' });

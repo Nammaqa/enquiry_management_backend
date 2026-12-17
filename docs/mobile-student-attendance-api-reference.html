@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mobile Student Attendance API Reference</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17212b;
+      --muted: #526170;
+      --line: #d7dee5;
+      --paper: #ffffff;
+      --wash: #f2f6f7;
+      --green: #0c7258;
+      --green-wash: #e8f4ef;
+      --blue: #205b79;
+      --blue-wash: #edf4f7;
+      --amber: #80530b;
+      --amber-wash: #fff5df;
+      --code: #15202a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--wash);
+      color: var(--ink);
+      font: 10.5pt/1.48 "Segoe UI", Arial, sans-serif;
+    }
+    main {
+      width: min(900px, calc(100% - 40px));
+      margin: 28px auto;
+      background: var(--paper);
+      padding: 48px 56px 54px;
+      box-shadow: 0 10px 34px rgba(23, 33, 43, .09);
+    }
+    .eyebrow {
+      color: var(--green);
+      font-size: 9pt;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { font-size: 28pt; margin: 8px 0 8px; max-width: 650px; }
+    h2 {
+      font-size: 17pt;
+      margin: 34px 0 12px;
+      padding-bottom: 7px;
+      border-bottom: 1px solid var(--line);
+    }
+    h3 { font-size: 12pt; margin: 20px 0 8px; }
+    p { margin: 7px 0 11px; }
+    .subtitle { color: var(--muted); font-size: 12pt; max-width: 680px; }
+    .meta { color: var(--muted); font-size: 9pt; margin-top: 20px; }
+    .intro {
+      margin: 22px 0;
+      padding: 14px 16px;
+      background: var(--green-wash);
+      border-left: 4px solid var(--green);
+    }
+    .route {
+      margin: 18px 0 22px;
+      padding: 15px 17px;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      break-inside: avoid;
+    }
+    .route-head { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-bottom: 8px; }
+    .method {
+      display: inline-block;
+      min-width: 54px;
+      padding: 3px 7px;
+      border-radius: 3px;
+      color: #fff;
+      background: var(--green);
+      font-size: 8.5pt;
+      font-weight: 700;
+      text-align: center;
+    }
+    .method.get { background: var(--blue); }
+    .method.put { background: var(--amber); }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    .path { font-weight: 700; overflow-wrap: anywhere; }
+    pre {
+      margin: 9px 0;
+      padding: 12px 14px;
+      border-radius: 4px;
+      background: var(--code);
+      color: #f1f5f7;
+      font-size: 8.4pt;
+      line-height: 1.43;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    table { width: 100%; border-collapse: collapse; margin: 10px 0 15px; font-size: 9.5pt; }
+    th, td { padding: 7px 9px; text-align: left; vertical-align: top; border: 1px solid var(--line); }
+    th { background: var(--blue-wash); }
+    .note { padding: 11px 13px; background: var(--amber-wash); border-left: 3px solid #c58a1c; margin: 12px 0; }
+    .muted { color: var(--muted); }
+    .small { font-size: 9pt; }
+    ul { padding-left: 20px; margin: 6px 0 12px; }
+    li { margin: 4px 0; }
+    .footer { margin-top: 36px; border-top: 1px solid var(--line); padding-top: 10px; color: var(--muted); font-size: 8.5pt; }
+    @media (max-width: 640px) {
+      main { width: 100%; margin: 0; padding: 28px 20px; box-shadow: none; }
+      h1 { font-size: 23pt; }
+    }
+    @page { size: A4; margin: 15mm 14mm 16mm; }
+    @media print {
+      body { background: #fff; font-size: 9.5pt; }
+      main { width: auto; margin: 0; padding: 0; box-shadow: none; }
+      h2 { break-after: avoid; }
+      .route { break-inside: avoid; }
+      a { color: inherit; text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">NammaQA | Mobile API</div>
+  <h1>Student Attendance API Reference</h1>
+  <p class="subtitle">Endpoints for a signed-in student or intern to validate a class QR code, mark attendance, and view attendance history.</p>
+  <p class="meta">Prepared from the backend routes and controller implementation | 16 December 2026</p>
+
+  <div class="intro">
+    <strong>Student flow</strong><br>
+    Sign in and retain the returned JWT. Send it as a Bearer token to protected attendance endpoints. When scanning a class QR, validate the code if needed, then submit it to the mark endpoint. The server identifies the student from the JWT; the app does not choose the student account.
+  </div>
+
+  <h2>Base URL and authentication</h2>
+  <p>Set <code>BASE_URL</code> to the deployed API origin, for example <code>https://your-api-host</code>. The backend mounts both <code>/api</code> and <code>/api/v1</code>; the examples below use <code>/api</code>.</p>
+  <p>For protected calls, send:</p>
+  <pre>Authorization: Bearer &lt;student_jwt&gt;
+Content-Type: application/json</pre>
+  <p>The token must be an enquiry-student token containing <code>enquiryId</code>. A staff/user token is not accepted by the student attendance endpoints. Login errors use 400 for missing credentials and 401 for invalid credentials.</p>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/enquiry-students/login</span></div>
+    <p>Student sign-in route used to obtain the JWT. The login accepts email, phone, or username as the identifier.</p>
+    <pre>{
+  "email": "student@example.com",
+  "password": "your-password"
+}</pre>
+    <p>Alternatively use <code>phone</code> or <code>username</code> instead of <code>email</code>. On success, the response includes <code>success</code>, <code>token</code>, <code>enquiryId</code>, <code>role</code>, <code>candidateStatus</code>, <code>batchId</code>, <code>subjectIds</code>, and eligibility flags.</p>
+  </div>
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/mobile/auth/login</span><span class="muted small">Mobile app login</span></div>
+    <p>The mobile app login accepts email or phone number with a password, or email/phone with <code>otp_code</code>. For an Enquiry student or intern, its response includes <code>token</code> and <code>enquiryId</code>; this token works with the protected attendance routes.</p>
+    <pre>{
+  "phone_number": "9876543210",
+  "password": "your-password"
+}</pre>
+    <p>For email/password, send <code>email</code> and <code>password</code>. For OTP login, send <code>phone_number</code> or <code>email</code> with <code>otp_code</code> instead of <code>password</code>.</p>
+  </div>
+
+  <h2>Class QR attendance</h2>
+  <div class="route">
+    <div class="route-head"><span class="method get">GET</span><span class="path">/api/attendance/session/{token}</span><span class="muted small">QR session validation</span></div>
+    <p>Looks up a QR/session code and reports whether the session is valid, active, closed, or expired. This route allows requests without auth; send the Bearer token when available so the response can include this student's <code>myRecord</code>.</p>
+    <pre>GET {BASE_URL}/api/attendance/session/{URL_ENCODED_QR_TOKEN}
+Authorization: Bearer &lt;student_jwt&gt;  (optional)</pre>
+    <p>Response keys include <code>success</code>, <code>valid</code>, <code>status</code>, <code>message</code>, <code>expiresAt</code>, <code>session</code>, and <code>myRecord</code> (null if this student has no record). Unknown codes return 404.</p>
+  </div>
+
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/attendance/mark</span><span class="muted small">Protected: student JWT required</span></div>
+    <p>Marks the logged-in student present for the active QR session. The QR value can be supplied under <code>token</code>, <code>qrToken</code>, <code>sessionCode</code>, <code>code</code>, or <code>qrSessionId</code>.</p>
+    <pre>POST {BASE_URL}/api/attendance/mark
+Authorization: Bearer &lt;student_jwt&gt;
+Content-Type: application/json
+
+{
+  "qrToken": "value-read-from-the-class-qr",
+  "latitude": 12.9716,
+  "longitude": 77.5946,
+  "locationAccuracy": 10,
+  "locationAddress": "Optional readable address"
+}</pre>
+    <p><strong>Required:</strong> one QR/session token field. Location fields are optional for current QR sessions. The server derives the student from the JWT and checks enrollment, classroom eligibility, and session status.</p>
+    <p><strong>Successful response:</strong> HTTP 200 with <code>success</code>, <code>alreadyMarked</code>, <code>message</code>, and usually <code>data</code>. For current sessions, <code>data</code> may contain <code>record</code>, <code>sessionId</code>, <code>batchId</code>, <code>subjectId</code>, <code>batchName</code>, <code>subjectName</code>, <code>markedAt</code>, <code>location</code>, and <code>summary</code>. Repeated scans return <code>alreadyMarked: true</code>.</p>
+    <div class="note"><strong>Offline legacy QR:</strong> the offline flow requires valid <code>latitude</code> and <code>longitude</code>, an offline-enrolled student, a configured batch location, and being within the configured radius. A missing batch location returns 409. Do not send a student ID to select another account.</div>
+  </div>
+
+  <h2>Attendance overview and history</h2>
+  <div class="route">
+    <div class="route-head"><span class="method get">GET</span><span class="path">/api/attendance/student</span><span class="muted small">Protected: student JWT required</span></div>
+    <p>Returns the signed-in student's attendance summary, records, sessions, and package/subject breakdown.</p>
+    <pre>GET {BASE_URL}/api/attendance/student?batchId=12&amp;subjectId=4
+Authorization: Bearer &lt;student_jwt&gt;</pre>
+    <p><code>batchId</code> and <code>subjectId</code> are optional filters. Response fields:</p>
+    <table>
+      <thead><tr><th>Field</th><th>Contents</th></tr></thead>
+      <tbody>
+        <tr><td><code>data</code></td><td>Legacy attendance rows, retained for compatibility.</td></tr>
+        <tr><td><code>history</code>, <code>records</code></td><td>Formatted attendance records. Each includes status, session date, marked time, batch/subject labels, instructor, and optional location details.</td></tr>
+        <tr><td><code>overall</code></td><td><code>attended</code>, <code>total</code>, <code>present</code>, <code>late</code>, <code>absent</code>, <code>excused</code>, and <code>percentage</code>.</td></tr>
+        <tr><td><code>packages</code></td><td>Package summary with nested subjects, per-subject totals/percentage, active QR flag, and recent records.</td></tr>
+      </tbody>
+    </table>
+    <p>HTTP 401 means the student token is missing or invalid; HTTP 500 indicates a server-side failure.</p>
+  </div>
+
+  <div class="route">
+    <div class="route-head"><span class="method get">GET</span><span class="path">/api/attendance/student/history</span><span class="muted small">Protected alias</span></div>
+    <p>This route calls the same handler and returns the same response shape as <code>/api/attendance/student</code>. Optional <code>batchId</code> and <code>subjectId</code> filters work here too.</p>
+  </div>
+
+  <h2>Presentation attendance</h2>
+  <p class="muted">This is a separate presentation-evidence workflow, not the class QR check-in. The routes use optional authentication in the current backend. Send the student's Bearer token so the server can associate the submission with the signed-in student.</p>
+  <div class="route">
+    <div class="route-head"><span class="method">POST</span><span class="path">/api/attendance/presentation</span><span class="muted small">Submit for approval</span></div>
+    <p>Requires a positive recorded duration and photo evidence. A logged-in student's identity is resolved from the token.</p>
+    <pre>POST {BASE_URL}/api/attendance/presentation
+Authorization: Bearer &lt;student_jwt&gt;
+Content-Type: application/json
+
+{
+  "batchId": 12,
+  "session": "Mini-project demo 1",
+  "topic": "Search feature demo",
+  "sessionDate": "2026-12-16",
+  "startTime": "10:30",
+  "recordedSeconds": 420,
+  "groupMembers": ["Student One", "Student Two"],
+  "evidencePhoto": "https://example.com/evidence.jpg",
+  "notes": "Optional note"
+}</pre>
+    <p>Aliases include <code>date</code>, <code>time</code>, <code>recordedTime</code>, <code>duration</code>, <code>durationMinutes</code>, <code>members</code>, and <code>photo</code>. Response is HTTP 201 with the created record and <code>status: PENDING</code>.</p>
+  </div>
+  <div class="route">
+    <div class="route-head"><span class="method get">GET</span><span class="path">/api/attendance/presentation</span><span class="muted small">List presentation records</span></div>
+    <p>With a valid student JWT, the handler scopes results to that student by default. Optional filters include <code>batchId</code> and <code>status</code> (for example <code>PENDING</code>, <code>APPROVED</code>, <code>REJECTED</code>). Response contains <code>success</code>, <code>count</code>, and <code>data</code>.</p>
+  </div>
+  <div class="note"><strong>Student-client boundary:</strong> instructor/admin session creation, manual marking, correction, export, and review operations are not student attendance APIs. Do not call the presentation review routes from a student app.</div>
+
+  <h2>Common outcomes</h2>
+  <table>
+    <thead><tr><th>HTTP</th><th>Meaning</th><th>Client action</th></tr></thead>
+    <tbody>
+      <tr><td>200</td><td>Attendance loaded or marked; may already have been marked.</td><td>Use the returned <code>alreadyMarked</code> and data fields.</td></tr>
+      <tr><td>201</td><td>Presentation evidence submitted.</td><td>Show pending approval state.</td></tr>
+      <tr><td>400</td><td>Missing QR token, invalid/inactive QR, missing presentation timer/photo.</td><td>Show the returned message; rescan or complete required evidence.</td></tr>
+      <tr><td>401</td><td>Student authentication missing or invalid.</td><td>Sign in again and retry with the student JWT.</td></tr>
+      <tr><td>403</td><td>Not enrolled/eligible, wrong class mode, or outside offline radius.</td><td>Show the returned message; do not retry unchanged.</td></tr>
+      <tr><td>404</td><td>Unknown QR session or student record not found.</td><td>Ask the student to scan a current class QR.</td></tr>
+      <tr><td>409</td><td>Offline attendance location is not configured for the batch.</td><td>Contact the training administrator.</td></tr>
+      <tr><td>500</td><td>Unexpected backend/database error.</td><td>Keep the response message for support; retry later.</td></tr>
+    </tbody>
+  </table>
+
+  <h2>Compatibility</h2>
+  <p>Every listed route is also mounted under <code>/api/v1</code>. For example, <code>/api/v1/attendance/student</code> is an alias of <code>/api/attendance/student</code>. Keep one prefix consistently in the mobile client.</p>
+  <p class="small muted">This reference covers the student/mobile-facing attendance flow only. It intentionally excludes instructor and admin attendance management endpoints.</p>
+  <div class="footer">Source of truth: <code>src/routes/attendance.routes.js</code>, <code>src/controllers/attendance.controller.js</code>, <code>src/routes/enquiryStudent.routes.js</code>, and <code>src/controllers/enquiryStudent.controller.js</code>.</div>
+</main>
+</body>
+</html>

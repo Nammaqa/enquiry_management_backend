@@ -1,5 +1,6 @@
 const db = require('../models');
 const { signToken } = require('../config/jwt');
+const { setAuthCookie } = require('../utils/authCookie');
 const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 
@@ -321,6 +322,8 @@ exports.enquiryStudentLogin = async (req, res) => {
       isUnpaidIntern,
       learnerType,
     });
+
+    setAuthCookie(res, token);
 
     return res.status(200).json({
       success: true,

@@ -38,6 +38,10 @@ db.OTP = require('./otp')(sequelize, DataTypes);
 db.BillingPaymentHistory = require('./billingpaymenthistory')(sequelize, DataTypes);
 db.Doubt = require('./doubt')(sequelize, DataTypes);
 db.Notification = require('./notification')(sequelize, DataTypes);
+db.PresentationAttendance = require('./presentationAttendance')(sequelize, DataTypes);
+db.AttendanceSession = require('./attendanceSession')(sequelize, DataTypes);
+db.AttendanceRecord = require('./attendanceRecord')(sequelize, DataTypes);
+db.AttendanceAuditLog = require('./attendanceAuditLog')(sequelize, DataTypes);
 
 // ONE-TO-ONE: InstructorProfile belongs to its User account
 db.User.hasOne(db.Instructor, {
@@ -544,5 +548,55 @@ db.Doubt.belongsTo(db.User, { foreignKey: 'answeredBy', as: 'responder' });
 // NOTIFICATIONS
 db.Batch.hasMany(db.Notification, { foreignKey: 'batchId', as: 'notifications', onDelete: 'SET NULL' });
 db.Notification.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
+
+// PRESENTATION ATTENDANCES
+db.Enquiry.hasMany(db.PresentationAttendance, { foreignKey: 'enquiryId', as: 'presentationAttendances', onDelete: 'SET NULL' });
+db.PresentationAttendance.belongsTo(db.Enquiry, { foreignKey: 'enquiryId', as: 'enquiry' });
+
+db.Batch.hasMany(db.PresentationAttendance, { foreignKey: 'batchId', as: 'presentationAttendances', onDelete: 'SET NULL' });
+db.PresentationAttendance.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
+
+db.User.hasMany(db.PresentationAttendance, { foreignKey: 'reviewedBy', as: 'reviewedPresentations', onDelete: 'SET NULL' });
+db.PresentationAttendance.belongsTo(db.User, { foreignKey: 'reviewedBy', as: 'reviewer' });
+
+// QR ATTENDANCE SESSIONS, RECORDS & AUDIT LOGS
+db.Batch.hasMany(db.AttendanceSession, { foreignKey: 'batchId', as: 'attendanceSessions', onDelete: 'CASCADE' });
+db.AttendanceSession.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
+
+db.Subject.hasMany(db.AttendanceSession, { foreignKey: 'subjectId', as: 'attendanceSessions', onDelete: 'SET NULL' });
+db.AttendanceSession.belongsTo(db.Subject, { foreignKey: 'subjectId', as: 'subject' });
+
+db.User.hasMany(db.AttendanceSession, { foreignKey: 'instructorId', as: 'attendanceSessions', onDelete: 'SET NULL' });
+db.AttendanceSession.belongsTo(db.User, { foreignKey: 'instructorId', as: 'instructor' });
+
+db.AttendanceSession.hasMany(db.AttendanceRecord, { foreignKey: 'sessionId', as: 'records', onDelete: 'CASCADE' });
+db.AttendanceRecord.belongsTo(db.AttendanceSession, { foreignKey: 'sessionId', as: 'session' });
+
+db.Batch.hasMany(db.AttendanceRecord, { foreignKey: 'batchId', as: 'attendanceRecords', onDelete: 'CASCADE' });
+db.AttendanceRecord.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
+
+db.Subject.hasMany(db.AttendanceRecord, { foreignKey: 'subjectId', as: 'attendanceRecords', onDelete: 'SET NULL' });
+db.AttendanceRecord.belongsTo(db.Subject, { foreignKey: 'subjectId', as: 'subject' });
+
+db.Enquiry.hasMany(db.AttendanceRecord, { foreignKey: 'enquiryId', as: 'attendanceRecords', onDelete: 'CASCADE' });
+db.AttendanceRecord.belongsTo(db.Enquiry, { foreignKey: 'enquiryId', as: 'enquiry' });
+
+db.AttendanceRecord.hasMany(db.AttendanceAuditLog, { foreignKey: 'recordId', as: 'auditLogs', onDelete: 'SET NULL' });
+db.AttendanceAuditLog.belongsTo(db.AttendanceRecord, { foreignKey: 'recordId', as: 'record' });
+
+db.AttendanceSession.hasMany(db.AttendanceAuditLog, { foreignKey: 'sessionId', as: 'auditLogs', onDelete: 'SET NULL' });
+db.AttendanceAuditLog.belongsTo(db.AttendanceSession, { foreignKey: 'sessionId', as: 'session' });
+
+db.Batch.hasMany(db.AttendanceAuditLog, { foreignKey: 'batchId', as: 'attendanceAuditLogs', onDelete: 'CASCADE' });
+db.AttendanceAuditLog.belongsTo(db.Batch, { foreignKey: 'batchId', as: 'batch' });
+
+db.Subject.hasMany(db.AttendanceAuditLog, { foreignKey: 'subjectId', as: 'attendanceAuditLogs', onDelete: 'SET NULL' });
+db.AttendanceAuditLog.belongsTo(db.Subject, { foreignKey: 'subjectId', as: 'subject' });
+
+db.Enquiry.hasMany(db.AttendanceAuditLog, { foreignKey: 'enquiryId', as: 'attendanceAuditLogs', onDelete: 'CASCADE' });
+db.AttendanceAuditLog.belongsTo(db.Enquiry, { foreignKey: 'enquiryId', as: 'enquiry' });
+
+db.User.hasMany(db.AttendanceAuditLog, { foreignKey: 'changedById', as: 'attendanceChanges', onDelete: 'SET NULL' });
+db.AttendanceAuditLog.belongsTo(db.User, { foreignKey: 'changedById', as: 'changedByUser' });
 
 module.exports = db;

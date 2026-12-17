@@ -2,6 +2,7 @@ const { User, OTP, Enquiry } = require('../models');
 const { Op } = require('sequelize');
 const { comparePassword } = require('../utils/password');
 const { signToken } = require('../config/jwt');
+const { setAuthCookie } = require('../utils/authCookie');
 
 const normalizePhoneNumber = (phoneNumber) => {
   if (!phoneNumber) return null;
@@ -145,6 +146,7 @@ exports.login = async (req, res) => {
       role: user.role,
     });
 
+    setAuthCookie(res, token);
     return res.json(buildLoginResponse(user, token));
   } catch (error) {
     console.error('Login error:', error);
